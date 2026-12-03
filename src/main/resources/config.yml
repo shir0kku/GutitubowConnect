@@ -1,0 +1,53 @@
+database:
+  url: ""
+  host: "localhost"
+  port: 5432
+  database: "ranker"
+  username: "postgres"
+  password: "password"
+  ssl-mode: "require"
+  pool-size: 5
+
+discord:
+  enabled: true
+  bot-token: ""
+  guild-id: ""
+  result-channel-id: ""
+  admin-role-id: ""
+  sync-roles: true
+  send-match-summary: true
+
+  scoreboard:
+    enabled: true
+    channel-id: ""
+    title: "🏆 Gutitubow 総合スコアボード"
+    max-entries: 20
+    refresh-interval-seconds: 60
+
+reader:
+  debug: false
+  listen-console-log: true
+  listen-player-chat: false
+  game-start-pattern: "(?i)(試合開始|ゲーム開始|Game Start|Gutitubow.*開始)"
+  game-end-pattern: "(?i)(試合終了|ゲーム終了|Game Over|Game End|優勝.*|結果発表終了)"
+  finalize-delay-ticks: 40
+  result-line-patterns:
+    - "(?<rank>\\d+)位[:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:キル|Kills?)[:：\\s]*(?<kills>\\d+).*?(?:ヒット|Hits?)[:：\\s]*(?<hits>\\d+)"
+    - "(?<rank>\\d+)位[:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:ヒット|Hits?)[:：\\s]*(?<hits>\\d+).*?(?:キル|Kills?)[:：\\s]*(?<kills>\\d+)"
+    - "#(?<rank>\\d+)\\s+(?<player>[A-Za-z0-9_\\.]+)\\s*[-:|]\\s*(?:K|Kills?)[:：\\s]*(?<kills>\\d+)[,\\s]+(?:H|Hits?)[:：\\s]*(?<hits>\\d+)"
+    - "(?<rank>\\d+)位[:：\\s]+(?<player>[A-Za-z0-9_\\.]+)"
+  kill-line-patterns:
+    - "(?<victim>[A-Za-z0-9_\\.]+)(?:は|が)(?<killer>[A-Za-z0-9_\\.]+)に(?:倒された|キルされた|射抜かれた)"
+    - "(?<killer>[A-Za-z0-9_\\.]+)\\s*(?:killed|shot|eliminated|->|→)\\s*(?<victim>[A-Za-z0-9_\\.]+)"
+  hit-line-patterns:
+    - "(?<shooter>[A-Za-z0-9_\\.]+)の矢が.*にヒット"
+  scoreboard-source:
+    enabled: true
+    hits-objective: "hits"
+    kills-objective: "kills"
+    rank-objective: "rank"
+    prefer-chat-over-scoreboard: true
+  combat-fallback:
+    enabled: true
+    track-arrow-hits: true
+    track-kills-and-deaths: true

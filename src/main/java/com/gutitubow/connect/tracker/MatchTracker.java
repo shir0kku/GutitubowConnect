@@ -1,0 +1,430 @@
+package com.gutitubow.connect.tracker;
+
+import com.gutitubow.connect.config.PluginConfig;
+import com.gutitubow.connect.discord.DiscordScoreboardManager;
+import com.gutitubow.connect.discord.DiscordService;
+import com.gutitubow.connect.model.MatchPlayerResult;
+import com.gutitubow.connect.rank.RankService;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.scheduler.BukkitTask;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Gutitubowのチャットログ・スコアボード・補助イベントを統合し、
+ * 試合終了時にランク計算・DB保存・Discord送信を実行するトラッカー
+ */
+public class MatchTracker {
+
+    private static final class ParsedChatResult {
+        final String mcid;
+        final int rank;
+        final Integer kills;
+        final Integer hits;
+
+        ParsedChatResult(String mcid, int rank, Integer kills, Integer hits) {
+            this.mcid = mcid;
+            this.rank = rank;
+            this.kills = kills;
+            this.hits = hits;
+        }
+    }
+
+    private final Plugin plugin;
+    private final Supplier<PluginConfig> configSupplier;
+    private final RankService rankService;
+    private final DiscordService discordService;
+    private final DiscordScoreboardManager discordScoreboardManager;
+    private final ScoreboardDataReader scoreboardReader;
+
+    private final AtomicBoolean matchInProgress = new AtomicBoolean(false);
+    private volatile BukkitTask pendingFinalizeTask;
+
+    // 試合中に収集するデータ
+    private final Map<String, ParsedChatResult> chatResults = new ConcurrentHashMap<>();
+    private final Map<String, Integer> trackedHits = new ConcurrentHashMap<>();
+    private final Map<String, Integer> trackedKills = new ConcurrentHashMap<>();
+    private final Set<String> killedFirstPlayers = ConcurrentHashMap.newKeySet();
+    private final List<String> eliminationOrder = new CopyOnWriteArrayList<>();
+    private final Set<String> participants = ConcurrentHashMap.newKeySet();
+
+    public MatchTracker(
+            Plugin plugin,
+            Supplier<PluginConfig> configSupplier,
+            RankService rankService,
+            DiscordService discordService,
+            DiscordScoreboardManager discordScoreboardManager,
+            ScoreboardDataReader scoreboardReader
+    ) {
+        this.plugin = plugin;
+        this.configSupplier = configSupplier;
+        this.rankService = rankService;
+        this.discordService = discordService;
+        this.discordScoreboardManager = discordScoreboardManager;
+        this.scoreboardReader = scoreboardReader;
+    }
+
+    public boolean isMatchInProgress() {
+        return matchInProgress.get();
+    }
+
+    public void resetMatchBuffer() {
+        chatResults.clear();
+        trackedHits.clear();
+        trackedKills.clear();
+        killedFirstPlayers.clear();
+        eliminationOrder.clear();
+        participants.clear();
+    }
+
+    /**
+     * Log4jやチャットから受け取った1行を解析する（任意スレッドから呼ばれうる）
+     */
+    public void handleMessageLine(String line) {
+        PluginConfig cfg = configSupplier.get();
+        if (line == null || line.isBlank()) {
+            return;
+        }
+        if (cfg.isReaderDebug()) {
+            plugin.getLogger().info("[DEBUG-LINE] " + line);
+        }
+
+        // 1. 試合開始検知
+        Pattern startPat = cfg.getGameStartPattern();
+        if (startPat != null && startPat.matcher(line).find()) {
+            onMatchStart();
+        }
+
+        // 2. 試合結果行パース
+        for (Pattern p : cfg.getResultLinePatterns()) {
+            Matcher m = p.matcher(line);
+            if (m.find()) {
+                String player = safeGroup(m, "player");
+                String rankStr = safeGroup(m, "rank");
+                if (player != null && rankStr != null) {
+                    try {
+                        int rank = Integer.parseInt(rankStr);
+                        Integer kills = parseOptionalInt(safeGroup(m, "kills"));
+                        Integer hits = parseOptionalInt(safeGroup(m, "hits"));
+                        chatResults.put(player.toLowerCase(Locale.ROOT), new ParsedChatResult(player, rank, kills, hits));
+                        participants.add(player);
+                        if (cfg.isReaderDebug()) {
+                            plugin.getLogger().info("[DEBUG-PARSED-RESULT] player=" + player
+                                    + " rank=" + rank + " kills=" + kills + " hits=" + hits);
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                    break;
+                }
+            }
+        }
+
+        // 3. キルログパース（killed_first 判定＋キル数集計）
+        for (Pattern p : cfg.getKillLinePatterns()) {
+            Matcher m = p.matcher(line);
+            if (m.find()) {
+                String killer = safeGroup(m, "killer");
+                String victim = safeGroup(m, "victim");
+                if (killer != null && victim != null && !killer.equalsIgnoreCase(victim)) {
+                    recordKillInternal(killer, victim);
+                    if (cfg.isReaderDebug()) {
+                        plugin.getLogger().info("[DEBUG-PARSED-KILL] killer=" + killer + " victim=" + victim);
+                    }
+                    break;
+                }
+            }
+        }
+
+        // 4. ヒットログパース
+        for (Pattern p : cfg.getHitLinePatterns()) {
+            Matcher m = p.matcher(line);
+            if (m.find()) {
+                String shooter = safeGroup(m, "shooter");
+                if (shooter != null) {
+                    trackedHits.merge(shooter.toLowerCase(Locale.ROOT), 1, Integer::sum);
+                    participants.add(shooter);
+                    break;
+                }
+            }
+        }
+
+        // 5. 試合終了検知
+        Pattern endPat = cfg.getGameEndPattern();
+        if (endPat != null && endPat.matcher(line).find()) {
+            scheduleFinalize(cfg.getFinalizeDelayTicks());
+        }
+    }
+
+    private void onMatchStart() {
+        resetMatchBuffer();
+        matchInProgress.set(true);
+        plugin.getLogger().info("Gutitubowの試合開始を検知しました。結果の計測を開始します。");
+
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                participants.add(p.getName());
+            }
+        });
+    }
+
+    public void recordFallbackHit(String shooterMcid) {
+        if (shooterMcid == null || shooterMcid.isBlank()) {
+            return;
+        }
+        trackedHits.merge(shooterMcid.toLowerCase(Locale.ROOT), 1, Integer::sum);
+        participants.add(shooterMcid);
+    }
+
+    public void recordFallbackDeath(String victimMcid, String killerMcid) {
+        if (victimMcid != null && !victimMcid.isBlank()) {
+            participants.add(victimMcid);
+            if (!eliminationOrder.contains(victimMcid)) {
+                eliminationOrder.add(victimMcid);
+            }
+        }
+        if (killerMcid != null && !killerMcid.isBlank() && !killerMcid.equalsIgnoreCase(victimMcid)) {
+            recordKillInternal(killerMcid, victimMcid);
+        }
+    }
+
+    private void recordKillInternal(String killer, String victim) {
+        String killerKey = killer.toLowerCase(Locale.ROOT);
+        trackedKills.merge(killerKey, 1, Integer::sum);
+        participants.add(killer);
+        if (victim != null) {
+            participants.add(victim);
+            Optional<String> topMcid = rankService.getCurrentTopPlayerMcid();
+            if (topMcid.isPresent() && topMcid.get().equalsIgnoreCase(victim)) {
+                killedFirstPlayers.add(killerKey);
+            }
+        }
+    }
+
+    public void scheduleFinalize(long delayTicks) {
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (pendingFinalizeTask != null && !pendingFinalizeTask.isCancelled()) {
+                pendingFinalizeTask.cancel();
+            }
+            pendingFinalizeTask = Bukkit.getScheduler().runTaskLater(plugin, this::finalizeMatchOnMainThread, delayTicks);
+        });
+    }
+
+    /**
+     * メインスレッドでスコアボード値を読み取り、結果一覧を確定して非同期でDB保存・Discord送信を行う
+     */
+    public void finalizeMatchOnMainThread() {
+        pendingFinalizeTask = null;
+        matchInProgress.set(false);
+
+        PluginConfig cfg = configSupplier.get();
+        ScoreboardDataReader.Snapshot sbSnapshot = scoreboardReader.readSnapshot(cfg);
+
+        List<MatchPlayerResult> results = buildFinalResults(cfg, sbSnapshot);
+
+        // バッファクリア
+        resetMatchBuffer();
+
+        if (results.isEmpty()) {
+            plugin.getLogger().info("試合終了を検知しましたが、集計対象のプレイヤー結果が見つかりませんでした。");
+            return;
+        }
+
+        plugin.getLogger().info("試合結果を " + results.size() + " 名分集計しました。DB保存・Discord送信を実行します...");
+        submitResultsAsync(results, null);
+    }
+
+    private List<MatchPlayerResult> buildFinalResults(PluginConfig cfg, ScoreboardDataReader.Snapshot sb) {
+        // 対象プレイヤーのユニオン（元の大文字小文字を保持）
+        Map<String, String> canonicalNames = new LinkedHashMap<>();
+        for (ParsedChatResult cr : chatResults.values()) {
+            canonicalNames.putIfAbsent(cr.mcid.toLowerCase(Locale.ROOT), cr.mcid);
+        }
+        for (String name : sb.rankByPlayer().keySet()) {
+            canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+        }
+        for (String name : sb.killsByPlayer().keySet()) {
+            canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+        }
+        for (String name : sb.hitsByPlayer().keySet()) {
+            canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+        }
+        if (canonicalNames.isEmpty()) {
+            for (String name : participants) {
+                canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+            }
+        }
+
+        if (canonicalNames.isEmpty()) {
+            return List.of();
+        }
+
+        // スコアボードのキーを小文字マップ化
+        Map<String, Integer> sbHits = toLowerKeyMap(sb.hitsByPlayer());
+        Map<String, Integer> sbKills = toLowerKeyMap(sb.killsByPlayer());
+        Map<String, Integer> sbRanks = toLowerKeyMap(sb.rankByPlayer());
+
+        // 暫定順位・キル・ヒットを組み立て
+        record RawEntry(String key, String mcid, int placement, int hits, int kills, boolean killedFirst) {}
+        List<RawEntry> rawList = new ArrayList<>();
+
+        int totalCount = canonicalNames.size();
+        for (Map.Entry<String, String> entry : canonicalNames.entrySet()) {
+            String key = entry.getKey();
+            String mcid = entry.getValue();
+            ParsedChatResult chat = chatResults.get(key);
+
+            int placement = resolvePlacement(key, mcid, chat, sbRanks, totalCount, cfg.isPreferChatOverScoreboard());
+            int hits = resolveStat(chat != null ? chat.hits : null, sbHits.get(key), trackedHits.get(key), cfg.isPreferChatOverScoreboard());
+            int kills = resolveStat(chat != null ? chat.kills : null, sbKills.get(key), trackedKills.get(key), cfg.isPreferChatOverScoreboard());
+            boolean killedFirst = killedFirstPlayers.contains(key);
+
+            rawList.add(new RawEntry(key, mcid, placement, hits, kills, killedFirst));
+        }
+
+        rawList.sort(Comparator.comparingInt(RawEntry::placement));
+
+        int maxPlacement = rawList.stream().mapToInt(RawEntry::placement).max().orElse(1);
+        boolean markLast = rawList.size() >= 2;
+
+        List<MatchPlayerResult> finalResults = new ArrayList<>(rawList.size());
+        for (RawEntry r : rawList) {
+            boolean isLast = markLast && r.placement() == maxPlacement;
+            finalResults.add(new MatchPlayerResult(
+                    r.mcid(),
+                    r.placement(),
+                    r.hits(),
+                    r.kills(),
+                    r.killedFirst(),
+                    isLast
+            ));
+        }
+        return finalResults;
+    }
+
+    private int resolvePlacement(
+            String key,
+            String mcid,
+            ParsedChatResult chat,
+            Map<String, Integer> sbRanks,
+            int totalCount,
+            boolean preferChat
+    ) {
+        Integer chatRank = chat != null ? chat.rank : null;
+        Integer sbRank = sbRanks.get(key);
+        if (preferChat) {
+            if (chatRank != null && chatRank > 0) return chatRank;
+            if (sbRank != null && sbRank > 0) return sbRank;
+        } else {
+            if (sbRank != null && sbRank > 0) return sbRank;
+            if (chatRank != null && chatRank > 0) return chatRank;
+        }
+        // 補助: 死亡順（最初に死んだ人が最下位、生き残りが1位）
+        int deathIdx = -1;
+        for (int i = 0; i < eliminationOrder.size(); i++) {
+            if (eliminationOrder.get(i).equalsIgnoreCase(mcid)) {
+                deathIdx = i;
+                break;
+            }
+        }
+        if (deathIdx >= 0) {
+            return Math.max(1, totalCount - deathIdx);
+        }
+        return 1;
+    }
+
+    private int resolveStat(Integer chatVal, Integer sbVal, Integer fallbackVal, boolean preferChat) {
+        if (preferChat) {
+            if (chatVal != null) return Math.max(0, chatVal);
+            if (sbVal != null) return Math.max(0, sbVal);
+        } else {
+            if (sbVal != null) return Math.max(0, sbVal);
+            if (chatVal != null) return Math.max(0, chatVal);
+        }
+        return fallbackVal != null ? Math.max(0, fallbackVal) : 0;
+    }
+
+    /**
+     * 手動コマンド（/gutitubow record）からの単発登録
+     */
+    public void recordManualResult(MatchPlayerResult result, Consumer<String> feedbackCallback) {
+        submitResultsAsync(List.of(result), feedbackCallback);
+    }
+
+    private void submitResultsAsync(List<MatchPlayerResult> results, Consumer<String> feedbackCallback) {
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            try {
+                RankService.BatchProcessOutcome outcome = rankService.processMatchResults(results);
+                discordService.sendMatchResults(outcome.updates(), outcome.unregisteredPlayers());
+
+                // DiscordスコアボードがONなら即時更新
+                if (discordScoreboardManager != null && discordScoreboardManager.isEnabled()) {
+                    discordScoreboardManager.refreshNow(false);
+                }
+
+                if (feedbackCallback != null) {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (outcome.updates().isEmpty()) {
+                            feedbackCallback.accept("§c対象プレイヤーがDBに未登録のため保存できませんでした（Discordで /set を実行してください）。");
+                        } else {
+                            var u = outcome.updates().get(0);
+                            feedbackCallback.accept(String.format(
+                                    "§a結果を保存・Discord送信しました: §f%s §7(%dP → %dP)",
+                                    u.matchResult().mcid(), u.oldUser().points(), u.newUser().points()
+                            ));
+                        }
+                    });
+                }
+            } catch (Exception e) {
+                plugin.getLogger().severe("試合結果のDB保存・Discord送信中にエラーが発生しました: " + e.getMessage());
+                if (feedbackCallback != null) {
+                    Bukkit.getScheduler().runTask(plugin, () ->
+                            feedbackCallback.accept("§cエラーが発生しました: " + e.getMessage()));
+                }
+            }
+        });
+    }
+
+    private static Map<String, Integer> toLowerKeyMap(Map<String, Integer> src) {
+        Map<String, Integer> out = new HashMap<>();
+        for (Map.Entry<String, Integer> e : src.entrySet()) {
+            out.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
+        }
+        return out;
+    }
+
+    private static String safeGroup(Matcher m, String name) {
+        try {
+            return m.group(name);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static Integer parseOptionalInt(String s) {
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+}

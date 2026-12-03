@@ -1,0 +1,195 @@
+package com.gutitubow.connect;
+
+import com.gutitubow.connect.command.GutitubowCommand;
+import com.gutitubow.connect.config.PluginConfig;
+import com.gutitubow.connect.db.DatabaseManager;
+import com.gutitubow.connect.discord.DiscordScoreboardManager;
+import com.gutitubow.connect.discord.DiscordService;
+import com.gutitubow.connect.discord.DiscordSlashCommandListener;
+import com.gutitubow.connect.rank.RankService;
+import com.gutitubow.connect.tracker.CombatFallbackListener;
+import com.gutitubow.connect.tracker.Log4jChatInterceptor;
+import com.gutitubow.connect.tracker.MatchTracker;
+import com.gutitubow.connect.tracker.ScoreboardDataReader;
+import org.bukkit.Bukkit;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+
+import java.util.Collections;
+import java.util.function.Consumer;
+
+public class GutitubowConnectPlugin extends JavaPlugin {
+
+    private volatile PluginConfig pluginConfig;
+    private DatabaseManager databaseManager;
+    private RankService rankService;
+    private DiscordService discordService;
+    private DiscordScoreboardManager discordScoreboardManager;
+    private DiscordSlashCommandListener slashCommandListener;
+    private ScoreboardDataReader scoreboardDataReader;
+    private MatchTracker matchTracker;
+    private Log4jChatInterceptor logInterceptor;
+    private BukkitTask refreshTask;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        this.pluginConfig = new PluginConfig(getConfig(), getLogger());
+
+        this.databaseManager = new DatabaseManager(getLogger());
+        this.rankService = new RankService(databaseManager, getLogger());
+        this.discordService = new DiscordService(getLogger());
+        this.discordScoreboardManager = new DiscordScoreboardManager(
+                this,
+                this::getPluginConfig,
+                rankService,
+                discordService::getJda
+        );
+        this.slashCommandListener = new DiscordSlashCommandListener(
+                this::getPluginConfig,
+                databaseManager,
+                rankService,
+                discordScoreboardManager,
+                getLogger()
+        );
+        this.scoreboardDataReader = new ScoreboardDataReader();
+        this.matchTracker = new MatchTracker(
+                this,
+                this::getPluginConfig,
+                rankService,
+                discordService,
+                discordScoreboardManager,
+                scoreboardDataReader
+        );
+
+        // イベントリスナー登録
+        getServer().getPluginManager().registerEvents(new CombatFallbackListener(this::getPluginConfig, matchTracker), this);
+
+        // Log4j インターセプター接続
+        this.logInterceptor = new Log4jChatInterceptor(matchTracker::handleMessageLine);
+        if (pluginConfig.isListenConsoleLog()) {
+            logInterceptor.attach();
+        }
+
+        // コマンド登録
+        GutitubowCommand gbcCmd = new GutitubowCommand(this, scoreboardDataReader);
+        PluginCommand gbc = getCommand("gbconnect");
+        if (gbc != null) {
+            gbc.setExecutor(gbcCmd);
+            gbc.setTabCompleter(gbcCmd);
+        }
+
+        // DB・Discord接続はメインスレッドを止めないよう非同期で初期化
+        connectServicesAsync(null);
+        startScoreboardRefreshTask();
+
+        getLogger().info("GutitubowConnect を有効化しました。");
+    }
+
+    @Override
+    public void onDisable() {
+        if (refreshTask != null) {
+            refreshTask.cancel();
+            refreshTask = null;
+        }
+        if (logInterceptor != null) {
+            logInterceptor.detach();
+        }
+        if (slashCommandListener != null) {
+            slashCommandListener.shutdown();
+        }
+        if (discordService != null) {
+            discordService.shutdown();
+        }
+        if (databaseManager != null) {
+            databaseManager.close();
+        }
+        getLogger().info("GutitubowConnect を無効化しました。");
+    }
+
+    public void reloadPluginAsync(Consumer<String> feedback) {
+        reloadConfig();
+        this.pluginConfig = new PluginConfig(getConfig(), getLogger());
+        this.discordScoreboardManager.loadState();
+
+        if (logInterceptor != null) {
+            if (pluginConfig.isListenConsoleLog()) {
+                logInterceptor.attach();
+            } else {
+                logInterceptor.detach();
+            }
+        }
+
+        startScoreboardRefreshTask();
+        connectServicesAsync(feedback);
+    }
+
+    private void connectServicesAsync(Consumer<String> feedback) {
+        PluginConfig cfg = this.pluginConfig;
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            StringBuilder status = new StringBuilder();
+            try {
+                databaseManager.connect(cfg);
+                rankService.refreshCache(Collections.emptyList());
+                status.append("§aDB接続OK");
+            } catch (Exception e) {
+                getLogger().severe("PostgreSQL 接続エラー: " + e.getMessage());
+                status.append("§cDB接続失敗(").append(e.getMessage()).append(")");
+            }
+
+            discordService.connect(cfg, slashCommandListener);
+            if (cfg.isDiscordEnabled()) {
+                status.append(" §7/ ").append(discordService.isConnected() ? "§aDiscord接続OK" : "§cDiscord未接続");
+                if (discordService.isConnected() && discordScoreboardManager.isEnabled()) {
+                    discordScoreboardManager.refreshNow(false);
+                }
+            }
+
+            if (feedback != null) {
+                Bukkit.getScheduler().runTask(this, () ->
+                        feedback.accept("§e[GutitubowConnect] 再読み込み完了: " + status));
+            }
+        });
+    }
+
+    private void startScoreboardRefreshTask() {
+        if (refreshTask != null) {
+            refreshTask.cancel();
+        }
+        long periodTicks = pluginConfig.getDiscordScoreboardRefreshIntervalSeconds() * 20L;
+        refreshTask = Bukkit.getScheduler().runTaskTimerAsynchronously(this, () -> {
+            if (!databaseManager.isConnected()) {
+                return;
+            }
+            rankService.refreshCache(Collections.emptyList());
+            if (discordService.isConnected() && discordScoreboardManager.isEnabled()) {
+                discordScoreboardManager.refreshNow(false);
+            }
+        }, periodTicks, periodTicks);
+    }
+
+    public PluginConfig getPluginConfig() {
+        return pluginConfig;
+    }
+
+    public DatabaseManager getDatabaseManager() {
+        return databaseManager;
+    }
+
+    public RankService getRankService() {
+        return rankService;
+    }
+
+    public DiscordService getDiscordService() {
+        return discordService;
+    }
+
+    public DiscordScoreboardManager getDiscordScoreboardManager() {
+        return discordScoreboardManager;
+    }
+
+    public MatchTracker getMatchTracker() {
+        return matchTracker;
+    }
+}

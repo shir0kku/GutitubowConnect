@@ -1,0 +1,17 @@
+name: GutitubowConnect
+version: 1.0.0
+main: com.gutitubow.connect.GutitubowConnectPlugin
+api-version: '26.3'
+description: Gutitubowの試合結果をranker DBに保存し、Discord送信・ロール付与・Discordスコアボード表示を行うプラグイン
+authors: [GutitubowConnect]
+
+commands:
+  gbconnect:
+    description: GutitubowConnectの管理コマンド
+    usage: /gbconnect <sb|status|reload|debug|dump-sb|record|finish>
+    aliases: [gbc]
+
+permissions:
+  gutitubowconnect.admin:
+    description: GutitubowConnectの管理コマンド実行を許可
+    default: op

@@ -34,6 +34,7 @@ public class GutitubowConnectPlugin extends JavaPlugin {
     private MatchTracker matchTracker;
     private Log4jChatInterceptor logInterceptor;
     private BukkitTask refreshTask;
+    private BukkitTask snapshotTask;
 
     @Override
     public void onEnable() {
@@ -90,12 +91,17 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         // DB・Discord接続はメインスレッドを止めないよう非同期で初期化
         connectServicesAsync(null);
         startScoreboardRefreshTask();
+        startMatchSnapshotTask();
 
         getLogger().info("GutitubowConnect を有効化しました。");
     }
 
     @Override
     public void onDisable() {
+        if (snapshotTask != null) {
+            snapshotTask.cancel();
+            snapshotTask = null;
+        }
         if (refreshTask != null) {
             refreshTask.cancel();
             refreshTask = null;
@@ -174,6 +180,18 @@ public class GutitubowConnectPlugin extends JavaPlugin {
                 discordScoreboardManager.refreshNow(false);
             }
         }, periodTicks, periodTicks);
+    }
+
+    private void startMatchSnapshotTask() {
+        if (snapshotTask != null) {
+            snapshotTask.cancel();
+        }
+        // 1秒ごとにGutitubowのスコアボード（HIT/KILL/RANK）をスナップショット（終了時リセット対策）
+        snapshotTask = Bukkit.getScheduler().runTaskTimer(this, () -> {
+            if (!Bukkit.getOnlinePlayers().isEmpty() && matchTracker != null) {
+                matchTracker.captureScoreboardSnapshotOnMainThread();
+            }
+        }, 20L, 20L);
     }
 
     public PluginConfig getPluginConfig() {

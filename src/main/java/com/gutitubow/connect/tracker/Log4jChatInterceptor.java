@@ -6,12 +6,14 @@ import org.apache.logging.log4j.core.Logger;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
  * Gutitubowプラグインがコンソール／ブロードキャストに出力するチャットログを
- * Log4j2 Appender でリアルタイムに読み取るインターセプター
+ * Log4j2 Appender で非同期・再帰安全に読み取るインターセプター
  */
 public class Log4jChatInterceptor {
 
@@ -21,25 +23,35 @@ public class Log4jChatInterceptor {
 
     private final Consumer<String> lineConsumer;
     private InternalAppender appender;
+    private ExecutorService dispatchExecutor;
 
     public Log4jChatInterceptor(Consumer<String> lineConsumer) {
         this.lineConsumer = lineConsumer;
     }
 
-    public void attach() {
+    public synchronized void attach() {
         detach();
+        this.dispatchExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "GutitubowConnect-LogParser");
+            t.setDaemon(true);
+            return t;
+        });
         Logger rootLogger = (Logger) LogManager.getRootLogger();
-        this.appender = new InternalAppender(lineConsumer);
+        this.appender = new InternalAppender(lineConsumer, dispatchExecutor);
         this.appender.start();
         rootLogger.addAppender(this.appender);
     }
 
-    public void detach() {
+    public synchronized void detach() {
         if (this.appender != null) {
             Logger rootLogger = (Logger) LogManager.getRootLogger();
             rootLogger.removeAppender(this.appender);
             this.appender.stop();
             this.appender = null;
+        }
+        if (this.dispatchExecutor != null) {
+            this.dispatchExecutor.shutdownNow();
+            this.dispatchExecutor = null;
         }
     }
 
@@ -52,33 +64,51 @@ public class Log4jChatInterceptor {
     }
 
     private static final class InternalAppender extends AbstractAppender {
-        private final Consumer<String> consumer;
+        private static final ThreadLocal<Boolean> IN_APPEND = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
-        private InternalAppender(Consumer<String> consumer) {
+        private final Consumer<String> consumer;
+        private final ExecutorService executor;
+
+        private InternalAppender(Consumer<String> consumer, ExecutorService executor) {
             super(APPENDER_NAME, null, null, true, Property.EMPTY_ARRAY);
             this.consumer = consumer;
+            this.executor = executor;
         }
 
         @Override
         public void append(LogEvent event) {
+            // 同一スレッドからの再帰呼び出しを確実に遮断
+            if (Boolean.TRUE.equals(IN_APPEND.get())) {
+                return;
+            }
             if (event == null || event.getMessage() == null) {
                 return;
             }
-            // 自プラグインのログは無視して無限ループを防止
-            String loggerName = event.getLoggerName();
-            if (loggerName != null && loggerName.contains("GutitubowConnect")) {
-                return;
-            }
-            String formatted = event.getMessage().getFormattedMessage();
-            if (formatted == null || formatted.isBlank()) {
-                return;
-            }
-            if (formatted.contains("[GutitubowConnect]")) {
-                return;
-            }
-            String cleaned = stripColors(formatted);
-            if (!cleaned.isBlank()) {
-                consumer.accept(cleaned);
+            IN_APPEND.set(Boolean.TRUE);
+            try {
+                String loggerName = event.getLoggerName();
+                if (loggerName != null && loggerName.contains("GutitubowConnect")) {
+                    return;
+                }
+                String formatted = event.getMessage().getFormattedMessage();
+                if (formatted == null || formatted.isBlank()) {
+                    return;
+                }
+                if (formatted.contains("[GutitubowConnect]") || formatted.contains("GutitubowConnectLogInterceptor")) {
+                    return;
+                }
+                String cleaned = stripColors(formatted);
+                if (!cleaned.isBlank() && !executor.isShutdown()) {
+                    // 別スレッドへ順番通りにディスパッチすることで Log4j2 の再帰エラーを完全に防止
+                    executor.execute(() -> {
+                        try {
+                            consumer.accept(cleaned);
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
+            } finally {
+                IN_APPEND.set(Boolean.FALSE);
             }
         }
     }

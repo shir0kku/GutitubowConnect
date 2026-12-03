@@ -62,6 +62,9 @@ public class MatchTracker {
     private final Map<String, ParsedChatResult> chatResults = new ConcurrentHashMap<>();
     private final Map<String, Integer> trackedHits = new ConcurrentHashMap<>();
     private final Map<String, Integer> trackedKills = new ConcurrentHashMap<>();
+    private final Map<String, Integer> peakScoreboardHits = new ConcurrentHashMap<>();
+    private final Map<String, Integer> peakScoreboardKills = new ConcurrentHashMap<>();
+    private final Map<String, Integer> peakScoreboardRanks = new ConcurrentHashMap<>();
     private final Set<String> killedFirstPlayers = ConcurrentHashMap.newKeySet();
     private final List<String> eliminationOrder = new CopyOnWriteArrayList<>();
     private final Set<String> participants = ConcurrentHashMap.newKeySet();
@@ -90,9 +93,42 @@ public class MatchTracker {
         chatResults.clear();
         trackedHits.clear();
         trackedKills.clear();
+        peakScoreboardHits.clear();
+        peakScoreboardKills.clear();
+        peakScoreboardRanks.clear();
         killedFirstPlayers.clear();
         eliminationOrder.clear();
         participants.clear();
+    }
+
+    /**
+     * 試合終了時にGutitubowがスコアボードをリセットする前に、
+     * 毎秒メインスレッドからHIT/KILL/RANKの最大値をスナップショット保存する
+     */
+    public void captureScoreboardSnapshotOnMainThread() {
+        PluginConfig cfg = configSupplier.get();
+        if (!cfg.isScoreboardSourceEnabled()) {
+            return;
+        }
+        ScoreboardDataReader.Snapshot snap = scoreboardReader.readSnapshot(cfg);
+        snap.hitsByPlayer().forEach((name, val) -> {
+            if (val > 0) {
+                peakScoreboardHits.merge(name.toLowerCase(Locale.ROOT), val, Math::max);
+                participants.add(name);
+            }
+        });
+        snap.killsByPlayer().forEach((name, val) -> {
+            if (val > 0) {
+                peakScoreboardKills.merge(name.toLowerCase(Locale.ROOT), val, Math::max);
+                participants.add(name);
+            }
+        });
+        snap.rankByPlayer().forEach((name, val) -> {
+            if (val > 0) {
+                peakScoreboardRanks.put(name.toLowerCase(Locale.ROOT), val);
+                participants.add(name);
+            }
+        });
     }
 
     /**
@@ -287,10 +323,15 @@ public class MatchTracker {
             return List.of();
         }
 
-        // スコアボードのキーを小文字マップ化
-        Map<String, Integer> sbHits = toLowerKeyMap(sb.hitsByPlayer());
-        Map<String, Integer> sbKills = toLowerKeyMap(sb.killsByPlayer());
-        Map<String, Integer> sbRanks = toLowerKeyMap(sb.rankByPlayer());
+        // スコアボードのキーを小文字マップ化（試合中のピーク値も統合してリセット対策）
+        Map<String, Integer> sbHits = new HashMap<>(peakScoreboardHits);
+        toLowerKeyMap(sb.hitsByPlayer()).forEach((k, v) -> sbHits.merge(k, v, Math::max));
+
+        Map<String, Integer> sbKills = new HashMap<>(peakScoreboardKills);
+        toLowerKeyMap(sb.killsByPlayer()).forEach((k, v) -> sbKills.merge(k, v, Math::max));
+
+        Map<String, Integer> sbRanks = new HashMap<>(peakScoreboardRanks);
+        sbRanks.putAll(toLowerKeyMap(sb.rankByPlayer()));
 
         // 暫定順位・キル・ヒットを組み立て
         record RawEntry(String key, String mcid, int placement, int hits, int kills, boolean killedFirst) {}

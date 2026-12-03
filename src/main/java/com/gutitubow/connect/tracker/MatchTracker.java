@@ -33,6 +33,14 @@ import java.util.regex.Pattern;
  */
 public class MatchTracker {
 
+    // 古い config.yml をそのまま使っていても Game Set! と直後の順位行を確実に拾うための組み込みパターン
+    private static final Pattern BUILTIN_GAME_SET_PATTERN = Pattern.compile("(?i)Game\\s*Set!?");
+    private static final List<Pattern> BUILTIN_POST_GAME_RANK_PATTERNS = List.of(
+            Pattern.compile("(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+)"),
+            Pattern.compile("(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+)"),
+            Pattern.compile("(?i)^\\s*(?:\\[[^\\]]+\\]\\s*)?(?:#)?(?<rank>\\d+)(?:位|st|nd|rd|th|\\.)[:：\\s]+(?<player>[A-Za-z0-9_\\.]+)")
+    );
+
     private static final class ParsedChatResult {
         final String mcid;
         final int rank;
@@ -150,29 +158,9 @@ public class MatchTracker {
         }
 
         // 2. 試合結果行パース（Game Set! 後の順位行や結果行を計測）
-        boolean matchedResult = false;
-        for (Pattern p : cfg.getResultLinePatterns()) {
-            Matcher m = p.matcher(line);
-            if (m.find()) {
-                String player = safeGroup(m, "player");
-                String rankStr = safeGroup(m, "rank");
-                if (player != null && rankStr != null) {
-                    try {
-                        int rank = Integer.parseInt(rankStr);
-                        Integer kills = parseOptionalInt(safeGroup(m, "kills"));
-                        Integer hits = parseOptionalInt(safeGroup(m, "hits"));
-                        chatResults.put(player.toLowerCase(Locale.ROOT), new ParsedChatResult(player, rank, kills, hits));
-                        participants.add(player);
-                        matchedResult = true;
-                        if (cfg.isReaderDebug()) {
-                            plugin.getLogger().info("[DEBUG-PARSED-RESULT] player=" + player
-                                    + " rank=" + rank + " kills=" + kills + " hits=" + hits);
-                        }
-                    } catch (NumberFormatException ignored) {
-                    }
-                    break;
-                }
-            }
+        boolean matchedResult = matchResultLine(line, cfg.getResultLinePatterns(), cfg.isReaderDebug());
+        if (!matchedResult && awaitingPostGameResults.get()) {
+            matchedResult = matchResultLine(line, BUILTIN_POST_GAME_RANK_PATTERNS, cfg.isReaderDebug());
         }
 
         // Game Set! 後に順位行が届いた場合、確定タイマーを少し延長して全行を取りこぼさないようにする
@@ -209,13 +197,41 @@ public class MatchTracker {
             }
         }
 
-        // 5. 試合終了検知（Game Set! など）
+        // 5. 試合終了検知（Game Set! および config.yml の game-end-pattern）
         Pattern endPat = cfg.getGameEndPattern();
-        if (endPat != null && endPat.matcher(line).find()) {
+        boolean isGameEnd = BUILTIN_GAME_SET_PATTERN.matcher(line).find()
+                || (endPat != null && endPat.matcher(line).find());
+        if (isGameEnd) {
             awaitingPostGameResults.set(true);
             plugin.getLogger().info("試合終了（Game Set! 等）を検知しました。順位ログを計測中...");
             scheduleFinalize(cfg.getFinalizeDelayTicks());
         }
+    }
+
+    private boolean matchResultLine(String line, List<Pattern> patterns, boolean debug) {
+        for (Pattern p : patterns) {
+            Matcher m = p.matcher(line);
+            if (m.find()) {
+                String player = safeGroup(m, "player");
+                String rankStr = safeGroup(m, "rank");
+                if (player != null && rankStr != null) {
+                    try {
+                        int rank = Integer.parseInt(rankStr);
+                        Integer kills = parseOptionalInt(safeGroup(m, "kills"));
+                        Integer hits = parseOptionalInt(safeGroup(m, "hits"));
+                        chatResults.put(player.toLowerCase(Locale.ROOT), new ParsedChatResult(player, rank, kills, hits));
+                        participants.add(player);
+                        if (debug) {
+                            plugin.getLogger().info("[DEBUG-PARSED-RESULT] player=" + player
+                                    + " rank=" + rank + " kills=" + kills + " hits=" + hits);
+                        }
+                        return true;
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private void onMatchStart() {

@@ -97,15 +97,18 @@ public class Log4jChatInterceptor {
                 if (formatted.contains("[GutitubowConnect]") || formatted.contains("GutitubowConnectLogInterceptor")) {
                     return;
                 }
-                String cleaned = stripColors(formatted);
-                if (!cleaned.isBlank() && !executor.isShutdown()) {
-                    // 別スレッドへ順番通りにディスパッチすることで Log4j2 の再帰エラーを完全に防止
-                    executor.execute(() -> {
-                        try {
-                            consumer.accept(cleaned);
-                        } catch (Throwable ignored) {
-                        }
-                    });
+                // 複数行のブロードキャスト（例: "\n§lGame Set!\n1位: ..."）を1行ずつ分割して解析へ渡す
+                String[] rawLines = formatted.split("\\r?\\n");
+                for (String rawLine : rawLines) {
+                    String cleaned = stripColors(rawLine);
+                    if (!cleaned.isBlank() && !executor.isShutdown()) {
+                        executor.execute(() -> {
+                            try {
+                                consumer.accept(cleaned);
+                            } catch (Throwable ignored) {
+                            }
+                        });
+                    }
                 }
             } finally {
                 IN_APPEND.set(Boolean.FALSE);

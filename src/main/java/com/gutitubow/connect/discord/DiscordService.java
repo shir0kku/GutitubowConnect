@@ -3,18 +3,13 @@ package com.gutitubow.connect.discord;
 import com.gutitubow.connect.config.PluginConfig;
 import com.gutitubow.connect.model.MatchPlayerResult;
 import com.gutitubow.connect.model.PointUpdateResult;
-import com.gutitubow.connect.model.RankTier;
 import com.gutitubow.connect.model.RankUser;
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.MessageEmbed;
-import net.dv8tion.jda.api.entities.Role;
-import net.dv8tion.jda.api.entities.UserSnowflake;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
-import net.dv8tion.jda.api.exceptions.HierarchyException;
-import net.dv8tion.jda.api.exceptions.InsufficientPermissionException;
 import net.dv8tion.jda.api.requests.GatewayIntent;
 
 import java.awt.Color;
@@ -24,7 +19,8 @@ import java.util.List;
 import java.util.logging.Logger;
 
 /**
- * JDA経由で指定チャンネルへの試合結果送信・ランクロール同期・スラッシュコマンド登録を行うサービス
+ * JDA経由で指定チャンネルへの試合結果送信・スラッシュコマンド登録を行うサービス
+ * （ランク／ロールの反映は Discord Bot（ranker）側で行うため、プラグイン側はポイント残高ベースで表示）
  */
 public class DiscordService {
 
@@ -50,7 +46,6 @@ public class DiscordService {
         }
 
         try {
-            // 特権インテント不要でチャンネル送信・ロール付与・スラッシュコマンドが可能
             JDABuilder builder = JDABuilder.createLight(config.getDiscordBotToken(), GatewayIntent.GUILD_MESSAGES);
             if (slashCommandListener != null) {
                 builder.addEventListeners(slashCommandListener);
@@ -159,7 +154,7 @@ public class DiscordService {
     }
 
     /**
-     * 試合結果一覧をDiscord指定チャンネルに送信し、ランク変動者のロールを更新する（非同期スレッドから呼び出し）
+     * DB保存済みの試合結果とポイント増減をDiscord指定チャンネルへ送信する
      */
     public void sendMatchResults(List<PointUpdateResult> updates, List<MatchPlayerResult> unregistered) {
         PluginConfig cfg = this.config;
@@ -180,16 +175,7 @@ public class DiscordService {
             return;
         }
 
-        Guild guild = null;
-        if (cfg.getDiscordGuildId() != null && !cfg.getDiscordGuildId().isBlank()) {
-            guild = currentJda.getGuildById(cfg.getDiscordGuildId());
-        }
-        if (guild == null) {
-            guild = channel.getGuild();
-        }
-
-        // 試合全体のサマリーEmbed（設定ONかつ2名以上の場合）
-        if (cfg.isDiscordSendMatchSummary() && (updates.size() + unregistered.size()) > 1) {
+        if (cfg.isDiscordSendMatchSummary() && (updates.size() + unregistered.size()) > 0) {
             MessageEmbed summary = buildSummaryEmbed(updates, unregistered);
             channel.sendMessageEmbeds(summary)
                     .setAllowedMentions(Collections.emptyList())
@@ -199,55 +185,14 @@ public class DiscordService {
                     );
         }
 
-        // 各プレイヤーの結果送信＆ロール更新（lovespaces/ranker の /result と同等の表示）
         for (PointUpdateResult update : updates) {
-            String roleNote = null;
-            if (cfg.isDiscordSyncRoles() && update.rankChanged() && guild != null) {
-                roleNote = syncDiscordRoles(guild, update);
-            }
-
-            MessageEmbed embed = buildPlayerResultEmbed(update, roleNote);
+            MessageEmbed embed = buildPlayerResultEmbed(update);
             channel.sendMessageEmbeds(embed)
                     .setAllowedMentions(Collections.emptyList())
                     .queue(
                             ok -> {},
                             err -> logger.warning("プレイヤー結果送信に失敗 (" + update.matchResult().mcid() + "): " + err.getMessage())
                     );
-        }
-    }
-
-    private String syncDiscordRoles(Guild guild, PointUpdateResult update) {
-        long discordId = update.newUser().discordId();
-        UserSnowflake memberRef = UserSnowflake.fromId(discordId);
-
-        RankTier oldRank = update.oldRank();
-        RankTier newRank = update.newRank();
-
-        Role oldRole = (oldRank != null && update.oldUser().rankId() != -1)
-                ? guild.getRoleById(oldRank.roleId())
-                : null;
-        Role newRole = (newRank != null) ? guild.getRoleById(newRank.roleId()) : null;
-
-        if (newRole == null) {
-            logger.warning("ランク用ロールが見つかりません (rankId=" + update.newUser().rankId() + ")");
-            return "⚠ ランク用ロールが見つかりませんでした";
-        }
-
-        try {
-            if (oldRole != null && !oldRole.equals(newRole)) {
-                guild.removeRoleFromMember(memberRef, oldRole).complete();
-            }
-            guild.addRoleToMember(memberRef, newRole).complete();
-            return null;
-        } catch (HierarchyException e) {
-            logger.warning("ロール付与失敗（Botロールの階層不足）: " + e.getMessage());
-            return "⚠ Botのロールが対象ランクロールより下にあるため付与できませんでした";
-        } catch (InsufficientPermissionException e) {
-            logger.warning("ロール付与失敗（権限不足: MANAGE_ROLES が必要）: " + e.getMessage());
-            return "⚠ Botにロール管理権限がありません";
-        } catch (Exception e) {
-            logger.warning("ロール付与中にエラーが発生しました: " + e.getMessage());
-            return "⚠ ロール更新中に通信エラーが発生しました";
         }
     }
 
@@ -262,47 +207,38 @@ public class DiscordService {
             MatchPlayerResult m = u.matchResult();
             int diff = u.newUser().points() - u.oldUser().points();
             String diffStr = diff > 0 ? "+" + diff : String.valueOf(diff);
-            sb.append(String.format("**%d位** <@%d> (`%s`) — キル:%d / ヒット:%d | `%d → %dP (%s)`\n",
-                    m.placement(), u.newUser().discordId(), m.mcid(), m.kills(), m.hits(),
+            sb.append(String.format("**%d位** `%s` — キル:%d / ヒット:%d | `%d → %dP (%s)`\n",
+                    m.placement(), m.mcid(), m.kills(), m.hits(),
                     u.oldUser().points(), u.newUser().points(), diffStr));
         }
         if (!unregistered.isEmpty()) {
-            sb.append("\n*DB未連携プレイヤー:* ");
+            sb.append("\n*DB未登録（ポイント未加算）:* ");
             for (int i = 0; i < unregistered.size(); i++) {
                 MatchPlayerResult m = unregistered.get(i);
                 if (i > 0) sb.append(", ");
-                sb.append(String.format("%d位 `%s`", m.placement(), m.mcid()));
+                sb.append(String.format("%d位 `%s` (K:%d/H:%d)", m.placement(), m.mcid(), m.kills(), m.hits()));
             }
         }
         eb.setDescription(sb.toString());
-        eb.setFooter("GutitubowConnect • ranker DB連携");
+        eb.setFooter("GutitubowConnect • ランク／ロールは ranker Bot 側の同期時に反映されます");
         return eb.build();
     }
 
-    private MessageEmbed buildPlayerResultEmbed(PointUpdateResult u, String roleErrorNote) {
-        RankUser oldUser = u.oldUser();
+    private MessageEmbed buildPlayerResultEmbed(PointUpdateResult u) {
         RankUser newUser = u.newUser();
         MatchPlayerResult mr = u.matchResult();
+        int diff = newUser.points() - u.oldUser().points();
 
-        Color color;
-        if (u.rankChanged() && !u.isDemote()) {
-            color = new Color(0x57F287); // 昇格: 緑
-        } else if (u.isDemote()) {
-            color = new Color(0xED4245); // 降格: 赤
-        } else {
-            color = new Color(0x5865F2); // 通常: Blurple
-        }
+        Color color = diff > 0 ? new Color(0x57F287) : (diff < 0 ? new Color(0xED4245) : new Color(0x5865F2));
 
         EmbedBuilder eb = new EmbedBuilder();
         eb.setColor(color);
         eb.setTimestamp(Instant.now());
 
-        String rankName = u.newRank() != null ? u.newRank().rankName() : "未設定";
         String mcid = newUser.gameUsername() != null ? newUser.gameUsername() : mr.mcid();
-
         eb.setDescription(String.format(
-                "### <@%d>\npoints: `%d`  |  rank: `%s`  |  minecraft: `%s`",
-                newUser.discordId(), newUser.points(), rankName, mcid
+                "### `%s`\n現在ポイント: `%d P`",
+                mcid, newUser.points()
         ));
 
         if (!newUser.isBedrock() && mcid != null && !mcid.isBlank()) {
@@ -316,9 +252,7 @@ public class DiscordService {
         );
 
         eb.addField("🪙 ポイントの増減", formatPointsDiff(u), false);
-        eb.addField("📍 ランク変動", formatRoleChange(u, roleErrorNote), false);
-
-        eb.setFooter("GutitubowConnect • 自動記録");
+        eb.setFooter("GutitubowConnect • ポイント即時反映済み（ランク同期は Bot 側で実行）");
         return eb.build();
     }
 
@@ -349,27 +283,5 @@ public class DiscordService {
         }
 
         return String.format("```diff\n%d -> %d\n%s\n```", oldPoints, newPoints, sign);
-    }
-
-    private String formatRoleChange(PointUpdateResult u, String roleErrorNote) {
-        StringBuilder sb = new StringBuilder();
-        if (u.rankChanged()) {
-            if (u.isNewRank() && u.newRank() != null) {
-                sb.append("📍 **ランク付与**\n- <@&").append(u.newRank().roleId()).append("> 付与");
-            } else if (u.oldRank() != null && u.newRank() != null) {
-                String emoji = u.isDemote() ? "📉" : "📈";
-                String label = u.isDemote() ? "降格" : "昇格";
-                sb.append(emoji).append(" **ランク").append(label).append("**\n")
-                        .append("- <@&").append(u.oldRank().roleId()).append("> 解除\n")
-                        .append("- <@&").append(u.newRank().roleId()).append("> 付与");
-            }
-        } else {
-            sb.append("__**ランク変化なし**__");
-        }
-
-        if (roleErrorNote != null) {
-            sb.append("\n").append(roleErrorNote);
-        }
-        return sb.toString();
     }
 }

@@ -210,12 +210,11 @@ public class DiscordScoreboardManager {
     }
 
     /**
-     * Discord スコアボード用 Embed を生成する（/top コマンド等からも再利用可能）
+     * Discord スコアボード用 Embed を生成する（ポイント残高ベース）
      */
     public MessageEmbed buildScoreboardEmbed(boolean paused) {
         PluginConfig cfg = configSupplier.get();
         List<RankUser> leaderboard = rankService.getCachedLeaderboard();
-        int ranksCount = rankService.getCachedRanksCount();
         int maxEntries = cfg.getDiscordScoreboardMaxEntries();
 
         EmbedBuilder eb = new EmbedBuilder();
@@ -224,7 +223,7 @@ public class DiscordScoreboardManager {
         eb.setTimestamp(Instant.now());
 
         if (leaderboard.isEmpty()) {
-            eb.setDescription("まだランキングに登録されているプレイヤーがいません。\n試合をプレイするとここに表示されます。");
+            eb.setDescription("まだポイントが記録されているプレイヤーがいません。\n試合をプレイするか `/gbrank <mcid>` で残高を取得すると表示されます。");
         } else {
             StringBuilder sb = new StringBuilder();
             int limit = Math.min(leaderboard.size(), maxEntries);
@@ -238,26 +237,17 @@ public class DiscordScoreboardManager {
                     default -> String.format("`#%2d`", pos);
                 };
 
-                Optional<RankTier> rank = rankService.getCachedRank(u.rankId());
-                String rankLabel;
-                if (ranksCount > 0 && u.rankId() >= ranksCount - 1) {
-                    rankLabel = "⚡" + (rank.map(RankTier::rankName).orElse("四皇"));
-                } else {
-                    rankLabel = rank.map(RankTier::rankName).orElse("未設定");
-                }
-
                 String mcid = (u.gameUsername() != null && !u.gameUsername().isBlank())
-                        ? " (`" + u.gameUsername() + "`)"
-                        : "";
+                        ? u.gameUsername()
+                        : "Unknown";
 
-                sb.append(String.format("%s <@%d>%s — **%d P** `[%s]`\n",
-                        medal, u.discordId(), mcid, u.points(), rankLabel));
+                sb.append(String.format("%s `%s` — **%d P**\n", medal, mcid, u.points()));
             }
 
             if (leaderboard.size() > limit) {
                 sb.append(String.format("\n*…ほか %d 名*", leaderboard.size() - limit));
             }
-            sb.append(String.format("\n\n最終更新: <t:%d:R> | 登録人数: %d 名",
+            sb.append(String.format("\n\n最終更新: <t:%d:R> | 表示人数: %d 名",
                     Instant.now().getEpochSecond(), leaderboard.size()));
             eb.setDescription(sb.toString());
         }
@@ -265,7 +255,7 @@ public class DiscordScoreboardManager {
         if (paused) {
             eb.setFooter("⏸ スコアボード自動更新は現在 OFF です（/scoreboard on で再開）");
         } else {
-            eb.setFooter("GutitubowConnect • 自動更新 ON（未プレイのプレイヤーは表示されません）");
+            eb.setFooter("GutitubowConnect • ポイント残高ベース自動更新 ON");
         }
         return eb.build();
     }

@@ -62,7 +62,7 @@ public class GutitubowCommand implements BasicCommand {
                 sender.sendMessage("§7Discordスコアボード: " + (dsb.isEnabled() ? "§aON" : "§cOFF") + " §7(CH: §f" + sbCh + "§7)");
                 sender.sendMessage("§7試合計測状態: " + (inGame ? "§e試合中" : "§7待機中"));
                 sender.sendMessage("§7デバッグモード: " + (debug ? "§aON" : "§7OFF"));
-                sender.sendMessage("§7キャッシュ済みランク数: §f" + plugin.getRankService().getCachedRanksCount());
+                sender.sendMessage("§7キャッシュ済みプレイヤー数: §f" + plugin.getRankService().getCachedPlayerCount());
             }
             case "reload" -> {
                 sender.sendMessage("§e[GutitubowConnect] 設定を再読み込みしています...");

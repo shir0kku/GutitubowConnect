@@ -1,10 +1,10 @@
 database:
   url: ""
-  host: "localhost"
+  host: ""
   port: 5432
-  database: "ranker"
-  username: "postgres"
-  password: "password"
+  database: "neondb"
+  username: "mc_plugin"
+  password: ""
   ssl-mode: "require"
   pool-size: 5
 

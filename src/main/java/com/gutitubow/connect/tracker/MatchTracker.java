@@ -403,14 +403,19 @@ public class MatchTracker {
     }
 
     private int resolveStat(Integer chatVal, Integer sbVal, Integer fallbackVal, boolean preferChat) {
-        if (preferChat) {
-            if (chatVal != null) return Math.max(0, chatVal);
-            if (sbVal != null) return Math.max(0, sbVal);
-        } else {
-            if (sbVal != null) return Math.max(0, sbVal);
-            if (chatVal != null) return Math.max(0, chatVal);
+        int c = chatVal != null ? Math.max(0, chatVal) : -1;
+        int s = sbVal != null ? Math.max(0, sbVal) : -1;
+        int f = fallbackVal != null ? Math.max(0, fallbackVal) : 0;
+
+        if (preferChat && c > 0) {
+            return c;
         }
-        return fallbackVal != null ? Math.max(0, fallbackVal) : 0;
+        if (!preferChat && s > 0) {
+            return s;
+        }
+        // スコアボードが0リセットされている場合でも、イベント計測やチャット計測の正の値を取りこぼさない
+        int best = Math.max(f, Math.max(c, s));
+        return Math.max(0, best);
     }
 
     /**

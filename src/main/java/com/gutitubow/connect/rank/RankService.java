@@ -3,22 +3,28 @@ package com.gutitubow.connect.rank;
 import com.gutitubow.connect.db.DatabaseManager;
 import com.gutitubow.connect.model.MatchPlayerResult;
 import com.gutitubow.connect.model.PointUpdateResult;
-import com.gutitubow.connect.model.RankTier;
 import com.gutitubow.connect.model.RankUser;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.plugin.Plugin;
 
+import java.io.File;
+import java.io.IOException;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
 /**
- * 試合結果のランク反映・DB保存・スコアボード用キャッシュ管理を担当
+ * 試合結果のポイント計算・Neon DB への増減反映・ポイント残高キャッシュ管理を担当
+ * （Neon DB の権限制約に従い、users.points の取得・増減のみを行う）
  */
 public class RankService {
 
@@ -28,63 +34,100 @@ public class RankService {
     ) {
     }
 
+    private final Plugin plugin;
     private final DatabaseManager db;
     private final Logger logger;
+    private final File cacheFile;
 
-    // スコアボード描画やトッププレイヤー判定用のスレッドセーフなキャッシュ
-    private volatile List<RankUser> cachedLeaderboard = Collections.emptyList();
-    private volatile Map<Integer, RankTier> cachedRanks = Collections.emptyMap();
-    private volatile int cachedRanksCount = 0;
     private final Map<String, RankUser> cachedUsersByMcid = new ConcurrentHashMap<>();
 
-    public RankService(DatabaseManager db, Logger logger) {
+    public RankService(Plugin plugin, DatabaseManager db, Logger logger) {
+        this.plugin = plugin;
         this.db = db;
         this.logger = logger;
+        this.cacheFile = new File(plugin.getDataFolder(), "points-cache.yml");
+        loadCacheFromDisk();
     }
 
     public boolean isDatabaseConnected() {
         return db.isConnected();
     }
 
+    private void loadCacheFromDisk() {
+        if (!cacheFile.exists()) {
+            return;
+        }
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(cacheFile);
+        for (String key : yaml.getKeys(false)) {
+            String mcid = yaml.getString(key + ".mcid", key);
+            int points = yaml.getInt(key + ".points", 0);
+            boolean bedrock = yaml.getBoolean(key + ".bedrock", false);
+            if (mcid != null && !mcid.isBlank()) {
+                cachedUsersByMcid.put(mcid.toLowerCase(Locale.ROOT), new RankUser(0L, points, 0, mcid, bedrock));
+            }
+        }
+    }
+
+    private synchronized void saveCacheToDisk() {
+        YamlConfiguration yaml = new YamlConfiguration();
+        for (Map.Entry<String, RankUser> e : cachedUsersByMcid.entrySet()) {
+            RankUser u = e.getValue();
+            String safeKey = e.getKey().replace(".", "_dot_");
+            yaml.set(safeKey + ".mcid", u.gameUsername());
+            yaml.set(safeKey + ".points", u.points());
+            yaml.set(safeKey + ".bedrock", u.isBedrock());
+        }
+        try {
+            if (!plugin.getDataFolder().exists()) {
+                plugin.getDataFolder().mkdirs();
+            }
+            yaml.save(cacheFile);
+        } catch (IOException e) {
+            logger.warning("points-cache.yml の保存に失敗しました: " + e.getMessage());
+        }
+    }
+
     /**
-     * DBから最新ランキング・ランク定義を読み込んでキャッシュを更新する（非同期スレッドから呼び出し）
+     * 許可クエリ1（SELECT game_username, points, is_bedrock ...）のみを使って
+     * オンラインプレイヤー＋既知プレイヤーのポイント残高を非同期更新する
      */
     public void refreshCache(List<String> onlineMcids) {
         if (!db.isConnected()) {
             return;
         }
-        try {
-            List<RankTier> allRanks = db.getAllRanks();
-            Map<Integer, RankTier> rankMap = new HashMap<>();
-            for (RankTier tier : allRanks) {
-                rankMap.put(tier.id(), tier);
+        Set<String> targets = new LinkedHashSet<>();
+        for (String mcid : onlineMcids) {
+            if (mcid != null && !mcid.isBlank()) {
+                targets.add(mcid);
             }
-            this.cachedRanks = Collections.unmodifiableMap(rankMap);
-            this.cachedRanksCount = allRanks.size();
+        }
+        for (RankUser u : cachedUsersByMcid.values()) {
+            if (u.gameUsername() != null && !u.gameUsername().isBlank()) {
+                targets.add(u.gameUsername());
+            }
+        }
 
-            List<RankUser> leaderboard = db.getLeaderboard(-1);
-            this.cachedLeaderboard = Collections.unmodifiableList(leaderboard);
-
-            for (RankUser user : leaderboard) {
-                if (user.gameUsername() != null && !user.gameUsername().isBlank()) {
-                    cachedUsersByMcid.put(user.gameUsername().toLowerCase(Locale.ROOT), user);
+        boolean changed = false;
+        for (String mcid : targets) {
+            try {
+                Optional<RankUser> opt = db.findUserByMcid(mcid);
+                if (opt.isPresent()) {
+                    RankUser u = opt.get();
+                    cachedUsersByMcid.put(u.gameUsername().toLowerCase(Locale.ROOT), u);
+                    changed = true;
                 }
+            } catch (SQLException e) {
+                logger.warning("ポイント残高の取得に失敗 (" + mcid + "): " + e.getMessage());
+                break;
             }
-
-            // 未プレイ（rank_id = -1 / points = 0）のオンラインプレイヤーも取得しておく
-            for (String mcid : onlineMcids) {
-                String key = mcid.toLowerCase(Locale.ROOT);
-                if (!cachedUsersByMcid.containsKey(key)) {
-                    db.findUserByMcid(mcid).ifPresent(u -> cachedUsersByMcid.put(key, u));
-                }
-            }
-        } catch (SQLException e) {
-            logger.warning("ランキングキャッシュの更新に失敗しました: " + e.getMessage());
+        }
+        if (changed) {
+            saveCacheToDisk();
         }
     }
 
     /**
-     * 1試合分の全プレイヤー結果を lovespaces/ranker 仕様で計算・DB保存する（非同期スレッドから呼び出し）
+     * 1試合分の全プレイヤー結果を計算し、許可クエリ2（UPDATE ... RETURNING points）でDBへ反映する
      */
     public BatchProcessOutcome processMatchResults(List<MatchPlayerResult> matchResults) throws SQLException {
         List<PointUpdateResult> updates = new ArrayList<>();
@@ -94,33 +137,25 @@ public class RankService {
             throw new SQLException("データベース未接続のため試合結果を保存できません。");
         }
 
-        // 試合前の総合1位とランク総数を取得（ranker の cogs/result.py と同一タイミング）
-        List<RankUser> topList = db.getLeaderboard(1);
-        Long preMatchTopDiscordId = topList.isEmpty() ? null : topList.get(0).discordId();
-        int ranksCount = db.getRanksCount();
-
-        Map<Integer, RankTier> rankMap = new HashMap<>();
-        for (RankTier tier : db.getAllRanks()) {
-            rankMap.put(tier.id(), tier);
-        }
+        Optional<String> preMatchTopMcid = getCurrentTopPlayerMcid();
 
         for (MatchPlayerResult mr : matchResults) {
-            Optional<RankUser> optUser = db.findUserByMcid(mr.mcid());
-            if (optUser.isEmpty()) {
+            // クエリ1で登録有無と更新前残高を確認（未登録ユーザーは作成しない）
+            Optional<RankUser> optOld = db.findUserByMcid(mr.mcid());
+            if (optOld.isEmpty()) {
                 unregistered.add(mr);
-                logger.info("DB未登録プレイヤーをスキップしました: " + mr.mcid() + "（Discordで /set を実行してください）");
+                logger.info("DB未登録プレイヤーをスキップしました: " + mr.mcid() + "（Discord側でMCID登録が必要です）");
                 continue;
             }
 
-            RankUser oldUser = optUser.get();
-
-            // was_first: 試合前に総合ランキング1位だったプレイヤーが今試合で2位以下だった場合
-            boolean wasFirst = preMatchTopDiscordId != null
-                    && oldUser.discordId() == preMatchTopDiscordId
+            RankUser oldUser = optOld.get();
+            boolean wasFirst = preMatchTopMcid.isPresent()
+                    && oldUser.gameUsername() != null
+                    && oldUser.gameUsername().equalsIgnoreCase(preMatchTopMcid.get())
                     && mr.placement() > 1;
 
-            // was_king: 試合前のランクが四皇（ranksCount - 1 以上）だった場合
-            boolean wasKing = ranksCount > 0 && oldUser.rankId() >= ranksCount - 1;
+            // ranks テーブルは権限外のため wasKing は false とし、ポイント増減のみ反映
+            boolean wasKing = false;
 
             int delta = RankCalculator.calculate(
                     mr.hits(),
@@ -131,28 +166,29 @@ public class RankService {
                     wasFirst
             );
 
-            RankUser newUser = db.addPointsAndRecalculateRank(oldUser.discordId(), delta);
+            // クエリ2: UPDATE users SET points = GREATEST(0, points + ?) WHERE lower(game_username) = lower(?) RETURNING points
+            OptionalInt updatedPoints = db.addPoints(mr.mcid(), delta);
+            if (updatedPoints.isEmpty()) {
+                unregistered.add(mr);
+                continue;
+            }
 
-            boolean rankChanged = oldUser.rankId() != newUser.rankId();
-            boolean isNewRank = rankChanged && oldUser.rankId() == -1;
-            boolean isDemote = rankChanged && !isNewRank && oldUser.rankId() > newUser.rankId();
-
-            RankTier oldRank = rankMap.get(oldUser.rankId());
-            RankTier newRank = rankMap.get(newUser.rankId());
+            int newPoints = updatedPoints.getAsInt();
+            RankUser newUser = new RankUser(0L, newPoints, 0, oldUser.gameUsername(), oldUser.isBedrock());
 
             updates.add(new PointUpdateResult(
                     oldUser,
                     newUser,
-                    oldRank,
-                    newRank,
+                    null,
+                    null,
                     mr,
                     wasFirst,
                     wasKing,
                     delta,
-                    rankChanged,
-                    isNewRank,
-                    isDemote,
-                    ranksCount
+                    false,
+                    false,
+                    false,
+                    0
             ));
 
             if (newUser.gameUsername() != null) {
@@ -160,17 +196,15 @@ public class RankService {
             }
         }
 
-        // 処理完了後にキャッシュを最新化
-        refreshCache(Collections.emptyList());
+        if (!updates.isEmpty()) {
+            saveCacheToDisk();
+        }
 
         return new BatchProcessOutcome(updates, unregistered);
     }
 
-    /**
-     * 現在の総合1位プレイヤーのMCIDを返す（killed_first 判定用）
-     */
     public Optional<String> getCurrentTopPlayerMcid() {
-        List<RankUser> lb = this.cachedLeaderboard;
+        List<RankUser> lb = getCachedLeaderboard();
         if (lb.isEmpty()) {
             return Optional.empty();
         }
@@ -185,29 +219,36 @@ public class RankService {
         return Optional.ofNullable(cachedUsersByMcid.get(mcid.toLowerCase(Locale.ROOT)));
     }
 
-    public int getLeaderboardPosition(long discordId) {
-        List<RankUser> lb = this.cachedLeaderboard;
+    public void updateCachedUser(RankUser user) {
+        if (user != null && user.gameUsername() != null && !user.gameUsername().isBlank()) {
+            cachedUsersByMcid.put(user.gameUsername().toLowerCase(Locale.ROOT), user);
+            saveCacheToDisk();
+        }
+    }
+
+    public List<RankUser> getCachedLeaderboard() {
+        return cachedUsersByMcid.values().stream()
+                .filter(u -> u.points() > 0)
+                .sorted(Comparator.comparingInt(RankUser::points).reversed()
+                        .thenComparing(u -> u.gameUsername() != null ? u.gameUsername().toLowerCase(Locale.ROOT) : ""))
+                .toList();
+    }
+
+    public int getLeaderboardPosition(String mcid) {
+        if (mcid == null) {
+            return -1;
+        }
+        List<RankUser> lb = getCachedLeaderboard();
         for (int i = 0; i < lb.size(); i++) {
-            if (lb.get(i).discordId() == discordId) {
+            String name = lb.get(i).gameUsername();
+            if (name != null && name.equalsIgnoreCase(mcid)) {
                 return i + 1;
             }
         }
         return -1;
     }
 
-    public List<RankUser> getCachedLeaderboard() {
-        return cachedLeaderboard;
-    }
-
-    public Map<Integer, RankTier> getCachedRanks() {
-        return cachedRanks;
-    }
-
-    public int getCachedRanksCount() {
-        return cachedRanksCount;
-    }
-
-    public Optional<RankTier> getCachedRank(int rankId) {
-        return Optional.ofNullable(cachedRanks.get(rankId));
+    public int getCachedPlayerCount() {
+        return cachedUsersByMcid.size();
     }
 }

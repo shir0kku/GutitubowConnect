@@ -13,6 +13,7 @@ import com.gutitubow.connect.tracker.MatchTracker;
 import com.gutitubow.connect.tracker.ScoreboardDataReader;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -42,7 +43,7 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         this.pluginConfig = new PluginConfig(getConfig(), getLogger());
 
         this.databaseManager = new DatabaseManager(getLogger());
-        this.rankService = new RankService(databaseManager, getLogger());
+        this.rankService = new RankService(this, databaseManager, getLogger());
         this.discordService = new DiscordService(getLogger());
         this.discordScoreboardManager = new DiscordScoreboardManager(
                 this,
@@ -144,8 +145,13 @@ public class GutitubowConnectPlugin extends JavaPlugin {
             StringBuilder status = new StringBuilder();
             try {
                 databaseManager.connect(cfg);
-                rankService.refreshCache(Collections.emptyList());
-                status.append("§aDB接続OK");
+                if (databaseManager.isConnected()) {
+                    List<String> onlineNames = Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+                    rankService.refreshCache(onlineNames);
+                    status.append("§aDB接続OK");
+                } else {
+                    status.append("§eDB未設定（Discordのみ送信モード）");
+                }
             } catch (Exception e) {
                 getLogger().severe("PostgreSQL 接続エラー: " + e.getMessage());
                 status.append("§cDB接続失敗(").append(e.getMessage()).append(")");
@@ -175,7 +181,8 @@ public class GutitubowConnectPlugin extends JavaPlugin {
             if (!databaseManager.isConnected()) {
                 return;
             }
-            rankService.refreshCache(Collections.emptyList());
+            List<String> onlineNames = Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
+            rankService.refreshCache(onlineNames);
             if (discordService.isConnected() && discordScoreboardManager.isEnabled()) {
                 discordScoreboardManager.refreshNow(false);
             }

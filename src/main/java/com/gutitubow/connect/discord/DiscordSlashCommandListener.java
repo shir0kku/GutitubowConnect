@@ -76,9 +76,8 @@ public class DiscordSlashCommandListener extends ListenerAdapter {
                         new SubcommandData("status", "スコアボードの現在の設定と状態を表示します")
                 );
 
-        CommandData rankCmd = Commands.slash("gbrank", "プレイヤーの現在のランク・ポイント・進捗を確認します")
-                .addOption(OptionType.USER, "user", "確認したいDiscordユーザー（省略時は自分）", false)
-                .addOption(OptionType.STRING, "mcid", "MCIDで検索する場合はこちらを入力", false);
+        CommandData rankCmd = Commands.slash("gbrank", "MCIDからプレイヤーの現在のポイント残高を確認します")
+                .addOption(OptionType.STRING, "mcid", "確認したいプレイヤーのMCID", true);
 
         CommandData topCmd = Commands.slash("gbtop", "現在の総合ランキング（スコアボード）を表示します");
 
@@ -214,61 +213,39 @@ public class DiscordSlashCommandListener extends ListenerAdapter {
         executor.submit(() -> {
             try {
                 OptionMapping mcidOpt = event.getOption("mcid");
-                OptionMapping userOpt = event.getOption("user");
-
-                Optional<RankUser> optUser;
-                if (mcidOpt != null) {
-                    optUser = db.findUserByMcid(mcidOpt.getAsString());
-                } else {
-                    User target = userOpt != null ? userOpt.getAsUser() : event.getUser();
-                    optUser = db.findUserByDiscordId(target.getIdLong());
+                if (mcidOpt == null || mcidOpt.getAsString().isBlank()) {
+                    event.getHook().sendMessage("❗ MCIDを指定してください。").queue();
+                    return;
                 }
-
-                if (optUser.isEmpty()) {
-                    event.getHook().sendMessage("❗ データベースにプレイヤー情報が見つかりませんでした。").queue();
+                if (!db.isConnected()) {
+                    event.getHook().sendMessage("❗ 現在データベース未接続のため残高を取得できません。").queue();
                     return;
                 }
 
-                rankService.refreshCache(Collections.emptyList());
-                RankUser u = optUser.get();
-                int ranksCount = rankService.getCachedRanksCount();
-                int pos = rankService.getLeaderboardPosition(u.discordId());
-                Optional<RankTier> currentRank = rankService.getCachedRank(u.rankId());
-
-                String rankName = (u.rankId() == -1)
-                        ? "未プレイ"
-                        : currentRank.map(RankTier::rankName).orElse("不明");
-
-                String progress;
-                if (u.rankId() == -1) {
-                    progress = "```まだ試合をしていません！```";
-                } else if (ranksCount > 0 && u.rankId() >= ranksCount - 1) {
-                    progress = String.format("```%s\n%dP , ⚡四皇の一人です⚡```", rankName, u.points());
-                } else if (ranksCount > 1 && u.rankId() == ranksCount - 2) {
-                    progress = String.format("```%s\n%dP , ✨最高ランク✨```", rankName, u.points());
-                } else {
-                    Optional<RankTier> nextRank = rankService.getCachedRank(u.rankId() + 1);
-                    if (nextRank.isPresent()) {
-                        int remain = Math.max(0, nextRank.get().requiredPoints() - u.points());
-                        progress = String.format("```%s -> %s\n%dP , 次ランクまで: %dP```",
-                                rankName, nextRank.get().rankName(), u.points(), remain);
-                    } else {
-                        progress = String.format("```%s (%dP)```", rankName, u.points());
-                    }
+                String queryMcid = mcidOpt.getAsString().trim();
+                Optional<RankUser> optUser = db.findUserByMcid(queryMcid);
+                if (optUser.isEmpty()) {
+                    event.getHook().sendMessage("❗ 未登録ユーザーです（`" + queryMcid + "` は Discord 側で MCID 未登録です）。").queue();
+                    return;
                 }
 
-                String mcidDisplay = (u.gameUsername() != null && !u.gameUsername().isBlank()) ? u.gameUsername() : "未設定";
+                RankUser u = optUser.get();
+                rankService.updateCachedUser(u);
+                int pos = rankService.getLeaderboardPosition(u.gameUsername());
+
+                String mcidDisplay = (u.gameUsername() != null && !u.gameUsername().isBlank()) ? u.gameUsername() : queryMcid;
                 EmbedBuilder eb = new EmbedBuilder()
                         .setColor(new Color(0x5865F2))
+                        .setTitle("📊 プレイヤーポイント残高")
                         .setDescription(String.format(
-                                "### <@%d>\npoints: `%d`  |  rank: `%s`  |  順位: `%s`\nminecraft: `%s`",
-                                u.discordId(), u.points(), rankName, pos > 0 ? pos + "位" : "圏外", mcidDisplay
+                                "### `%s`\nポイント残高: **`%d P`**\nサーバー内順位（キャッシュ）: `%s`",
+                                mcidDisplay, u.points(), pos > 0 ? pos + "位" : "圏外"
                         ))
-                        .addField("📊 ランク進捗", progress, false)
+                        .setFooter("ランク／ロールの反映は Discord Bot（ranker）側の同期時に行われます")
                         .setTimestamp(Instant.now());
 
-                if (!u.isBedrock() && u.gameUsername() != null && !u.gameUsername().isBlank()) {
-                    eb.setThumbnail("https://mc-heads.net/avatar/" + u.gameUsername() + "/100");
+                if (!u.isBedrock()) {
+                    eb.setThumbnail("https://mc-heads.net/avatar/" + mcidDisplay + "/100");
                 }
 
                 event.getHook().sendMessageEmbeds(eb.build())

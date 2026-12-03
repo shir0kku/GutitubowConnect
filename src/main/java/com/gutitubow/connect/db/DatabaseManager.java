@@ -153,6 +153,18 @@ public class DatabaseManager {
      * SELECT game_username, points, is_bedrock FROM users WHERE lower(game_username) = lower(?);
      */
     public Optional<RankUser> findUserByMcid(String mcid) throws SQLException {
+        Optional<RankUser> direct = queryUserByMcidExact(mcid);
+        if (direct.isPresent()) {
+            return direct;
+        }
+        // Geyser/Floodgate の統合版プレイヤー（先頭ドット ".Player"）で登録時にドット無しだった場合も照合
+        if (mcid != null && mcid.startsWith(".") && mcid.length() > 1) {
+            return queryUserByMcidExact(mcid.substring(1));
+        }
+        return Optional.empty();
+    }
+
+    private Optional<RankUser> queryUserByMcidExact(String mcid) throws SQLException {
         return executeWithRetry(() -> {
             try (Connection conn = getConnection();
                  PreparedStatement ps = conn.prepareStatement(SQL_SELECT_BALANCE)) {

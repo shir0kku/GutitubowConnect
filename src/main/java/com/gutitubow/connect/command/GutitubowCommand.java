@@ -90,6 +90,7 @@ public class GutitubowCommand implements BasicCommand {
                 sender.sendMessage("§e[GutitubowConnect] 現在の試合結果を手動で確定・送信します...");
                 plugin.getMatchTracker().finalizeMatchOnMainThread();
             }
+            case "check" -> handleCheckRegistration(sender, args);
             case "record" -> {
                 if (args.length < 5) {
                     sender.sendMessage("§e使い方: /" + label + " record <mcid> <順位> <ヒット> <キル> [killedFirst:true/false] [isLast:true/false]");
@@ -112,6 +113,51 @@ public class GutitubowCommand implements BasicCommand {
             }
             default -> sendHelp(sender, label);
         }
+    }
+
+    private void handleCheckRegistration(CommandSender sender, String[] args) {
+        String targetMcid;
+        if (args.length >= 2) {
+            targetMcid = args[1];
+        } else if (sender instanceof Player p) {
+            targetMcid = p.getName();
+        } else {
+            sender.sendMessage("§e使い方: /gbconnect check <mcid>");
+            return;
+        }
+
+        if (!plugin.getDatabaseManager().isConnected()) {
+            sender.sendMessage("§cPostgreSQL DB に接続されていません（/gbconnect status を確認してください）。");
+            return;
+        }
+
+        sender.sendMessage("§e[GutitubowConnect] DB登録状態を確認中: " + targetMcid + " ...");
+        Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+            try {
+                var flushed = plugin.getRankService().flushPendingPoints();
+                var opt = plugin.getDatabaseManager().findUserByMcid(targetMcid);
+                int pending = plugin.getRankService().getPendingPoints(targetMcid);
+
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (opt.isPresent()) {
+                        var u = opt.get();
+                        plugin.getRankService().updateCachedUser(u);
+                        sender.sendMessage("§a[GutitubowConnect] 登録済み: §f" + u.gameUsername()
+                                + " §7| ポイント: §e" + u.points() + " P §7| BE: §f" + u.isBedrock());
+                        if (!flushed.isEmpty()) {
+                            sender.sendMessage("§a保留ポイントの反映を実行しました（" + flushed.size() + " 件）。");
+                        }
+                    } else {
+                        sender.sendMessage("§c[GutitubowConnect] DB未登録: §f" + targetMcid
+                                + " §7(保留ポイント: §e" + pending + " P§7)");
+                        sender.sendMessage("§7※ Discordで /set mcid:" + targetMcid + " を実行したか、MCIDの綴りを確認してください。");
+                    }
+                });
+            } catch (Exception e) {
+                Bukkit.getScheduler().runTask(plugin, () ->
+                        sender.sendMessage("§c[GutitubowConnect] DB照会エラー: " + e.getMessage()));
+            }
+        });
     }
 
     private void handleDiscordScoreboard(CommandSender sender, String label, String[] args) {
@@ -169,6 +215,7 @@ public class GutitubowCommand implements BasicCommand {
         sender.sendMessage("§e/" + label + " reload §7- config.ymlを再読み込み");
         sender.sendMessage("§e/" + label + " debug [on|off] §7- Gutitubowログ読取のデバッグ出力切替");
         sender.sendMessage("§e/" + label + " dump-sb §7- メインスコアボードObjective一覧を表示");
+        sender.sendMessage("§e/" + label + " check [mcid] §7- DB登録状態・残高を即時確認＆保留ポイント反映");
         sender.sendMessage("§e/" + label + " record <mcid> <順位> <ヒット> <キル> [killedFirst] [isLast] §7- 手動結果登録");
         sender.sendMessage("§e/" + label + " finish §7- 現在の計測結果を手動確定・送信");
     }
@@ -179,11 +226,11 @@ public class GutitubowCommand implements BasicCommand {
             return List.of();
         }
         if (args.length == 0) {
-            return List.of("sb", "status", "reload", "debug", "dump-sb", "record", "finish");
+            return List.of("sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish");
         }
         if (args.length == 1) {
             String prefix = args[0].toLowerCase();
-            return List.of("sb", "status", "reload", "debug", "dump-sb", "record", "finish").stream()
+            return List.of("sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish").stream()
                     .filter(s -> s.startsWith(prefix))
                     .toList();
         }
@@ -200,7 +247,7 @@ public class GutitubowCommand implements BasicCommand {
                         .filter(s -> s.startsWith(prefix))
                         .toList();
             }
-            if (sub.equals("record")) {
+            if (sub.equals("record") || sub.equals("check")) {
                 return Bukkit.getOnlinePlayers().stream()
                         .map(Player::getName)
                         .filter(n -> n.toLowerCase().startsWith(prefix))

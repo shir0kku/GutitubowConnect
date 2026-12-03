@@ -17,6 +17,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -24,6 +25,9 @@ import org.bukkit.scheduler.BukkitTask;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 public class GutitubowConnectPlugin extends JavaPlugin {
@@ -39,6 +43,8 @@ public class GutitubowConnectPlugin extends JavaPlugin {
     private Log4jChatInterceptor logInterceptor;
     private BukkitTask refreshTask;
     private BukkitTask snapshotTask;
+    private BukkitTask registrationWatchTask;
+    private final Set<UUID> unregisteredOnlinePlayers = ConcurrentHashMap.newKeySet();
 
     @Override
     public void onEnable() {
@@ -78,6 +84,11 @@ public class GutitubowConnectPlugin extends JavaPlugin {
             public void onJoin(PlayerJoinEvent event) {
                 handlePlayerJoinAsync(event.getPlayer());
             }
+
+            @EventHandler
+            public void onQuit(PlayerQuitEvent event) {
+                unregisteredOnlinePlayers.remove(event.getPlayer().getUniqueId());
+            }
         }, this);
 
         // Log4j インターセプター接続
@@ -102,12 +113,17 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         connectServicesAsync(null);
         startScoreboardRefreshTask();
         startMatchSnapshotTask();
+        startRegistrationWatchTask();
 
         getLogger().info("GutitubowConnect を有効化しました。");
     }
 
     @Override
     public void onDisable() {
+        if (registrationWatchTask != null) {
+            registrationWatchTask.cancel();
+            registrationWatchTask = null;
+        }
         if (snapshotTask != null) {
             snapshotTask.cancel();
             snapshotTask = null;
@@ -219,8 +235,10 @@ public class GutitubowConnectPlugin extends JavaPlugin {
             try {
                 var opt = databaseManager.findUserByMcid(mcid);
                 if (opt.isPresent()) {
+                    unregisteredOnlinePlayers.remove(player.getUniqueId());
                     rankService.updateCachedUser(opt.get());
                 } else {
+                    unregisteredOnlinePlayers.add(player.getUniqueId());
                     int pending = rankService.getPendingPoints(mcid);
                     Bukkit.getScheduler().runTask(this, () -> {
                         if (!player.isOnline()) return;
@@ -235,16 +253,64 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         });
     }
 
+    private void startRegistrationWatchTask() {
+        if (registrationWatchTask != null) {
+            registrationWatchTask.cancel();
+        }
+        // 15秒ごとに未登録オンラインプレイヤーと保留ポイントの登録完了をチェックして即時反映
+        registrationWatchTask = Bukkit.getScheduler().runTaskTimerAsynchronously(this, () -> {
+            if (!databaseManager.isConnected()) {
+                return;
+            }
+            var flushed = rankService.flushPendingPoints();
+            notifyFlushedPlayersOnMainThread(flushed);
+            if (!flushed.isEmpty() && discordService.isConnected() && discordScoreboardManager.isEnabled()) {
+                discordScoreboardManager.refreshNow(false);
+            }
+
+            for (UUID uuid : List.copyOf(unregisteredOnlinePlayers)) {
+                Player online = Bukkit.getPlayer(uuid);
+                if (online == null || !online.isOnline()) {
+                    unregisteredOnlinePlayers.remove(uuid);
+                    continue;
+                }
+                String name = online.getName();
+                boolean alreadyNotified = flushed.stream().anyMatch(f -> f.mcid().equalsIgnoreCase(name));
+                if (alreadyNotified) {
+                    unregisteredOnlinePlayers.remove(uuid);
+                    continue;
+                }
+                try {
+                    var opt = databaseManager.findUserByMcid(name);
+                    if (opt.isPresent()) {
+                        unregisteredOnlinePlayers.remove(uuid);
+                        var user = opt.get();
+                        rankService.updateCachedUser(user);
+                        Bukkit.getScheduler().runTask(this, () -> {
+                            if (online.isOnline()) {
+                                online.sendMessage("§a[Gutitubow] Discord での登録を確認しました！（現在ポイント: §e" + user.points() + " P§a）");
+                            }
+                        });
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }, 300L, 300L);
+    }
+
     private void notifyFlushedPlayersOnMainThread(List<RankService.FlushedPendingResult> flushed) {
         if (flushed.isEmpty()) {
             return;
         }
         Bukkit.getScheduler().runTask(this, () -> {
             for (var f : flushed) {
-                Player p = Bukkit.getPlayerExact(f.mcid());
-                if (p != null && p.isOnline()) {
-                    p.sendMessage("§a[Gutitubow] 登録を確認しました！保留していた §e+" + f.addedPoints()
-                            + " P §aを自動反映しました（現在: §e" + f.newTotalPoints() + " P§a）。");
+                for (Player p : Bukkit.getOnlinePlayers()) {
+                    if (p.getName().equalsIgnoreCase(f.mcid())) {
+                        unregisteredOnlinePlayers.remove(p.getUniqueId());
+                        p.sendMessage("§a[Gutitubow] 登録を確認しました！保留していた §e+" + f.addedPoints()
+                                + " P §aを自動反映しました（現在: §e" + f.newTotalPoints() + " P§a）。");
+                        break;
+                    }
                 }
             }
         });

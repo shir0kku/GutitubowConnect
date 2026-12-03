@@ -444,6 +444,16 @@ public class MatchTracker {
     private void submitResultsAsync(List<MatchPlayerResult> results, Consumer<String> feedbackCallback) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
+                if (!configSupplier.get().isRankEnabled()) {
+                    plugin.getLogger().info("ランク機能がOFFのためDB保存・ポイント加算をスキップし、試合結果のみDiscordへ送信します。");
+                    discordService.sendRawMatchResultsWithoutDb(results, "GutitubowConnect • ランク機能OFFのため試合結果のみ送信");
+                    if (feedbackCallback != null) {
+                        Bukkit.getScheduler().runTask(plugin, () ->
+                                feedbackCallback.accept("§eランク機能がOFFのためポイント加算をスキップし、試合結果のみDiscordへ送信しました。"));
+                    }
+                    return;
+                }
+
                 if (!rankService.isDatabaseConnected()) {
                     plugin.getLogger().info("DB未接続のため保存をスキップし、試合結果のみDiscordへ送信します。");
                     discordService.sendRawMatchResultsWithoutDb(results);

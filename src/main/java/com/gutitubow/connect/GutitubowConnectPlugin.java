@@ -65,6 +65,7 @@ public class GutitubowConnectPlugin extends JavaPlugin {
                 databaseManager,
                 rankService,
                 discordScoreboardManager,
+                this::setRankEnabled,
                 getLogger()
         );
         this.scoreboardDataReader = new ScoreboardDataReader();
@@ -216,8 +217,21 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         }, periodTicks, periodTicks);
     }
 
+    public synchronized boolean setRankEnabled(boolean enabled) {
+        this.pluginConfig.setRankEnabled(enabled);
+        Bukkit.getScheduler().runTask(this, () -> {
+            getConfig().set("rank.enabled", enabled);
+            saveConfig();
+        });
+        return enabled;
+    }
+
+    public boolean toggleRankEnabled() {
+        return setRankEnabled(!this.pluginConfig.isRankEnabled());
+    }
+
     private void handlePlayerJoinAsync(Player player) {
-        if (!databaseManager.isConnected()) {
+        if (!pluginConfig.isRankEnabled() || !databaseManager.isConnected()) {
             return;
         }
         String mcid = player.getName();
@@ -259,7 +273,7 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         }
         // 15秒ごとに未登録オンラインプレイヤーと保留ポイントの登録完了をチェックして即時反映
         registrationWatchTask = Bukkit.getScheduler().runTaskTimerAsynchronously(this, () -> {
-            if (!databaseManager.isConnected()) {
+            if (!pluginConfig.isRankEnabled() || !databaseManager.isConnected()) {
                 return;
             }
             var flushed = rankService.flushPendingPoints();

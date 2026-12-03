@@ -29,11 +29,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
- * Discord スラッシュコマンド (/scoreboard, /gbrank, /gbtop) のハンドラー
+ * Discord スラッシュコマンド (/scoreboard, /rankmode, /gbrank, /gbtop) のハンドラー
  */
 public class DiscordSlashCommandListener extends ListenerAdapter {
 
@@ -41,6 +42,7 @@ public class DiscordSlashCommandListener extends ListenerAdapter {
     private final DatabaseManager db;
     private final RankService rankService;
     private final DiscordScoreboardManager scoreboardManager;
+    private final Function<Boolean, Boolean> rankEnabledSetter;
     private final Logger logger;
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "GutitubowConnect-DiscordCmd");
@@ -53,12 +55,14 @@ public class DiscordSlashCommandListener extends ListenerAdapter {
             DatabaseManager db,
             RankService rankService,
             DiscordScoreboardManager scoreboardManager,
+            Function<Boolean, Boolean> rankEnabledSetter,
             Logger logger
     ) {
         this.configSupplier = configSupplier;
         this.db = db;
         this.rankService = rankService;
         this.scoreboardManager = scoreboardManager;
+        this.rankEnabledSetter = rankEnabledSetter;
         this.logger = logger;
     }
 
@@ -76,12 +80,20 @@ public class DiscordSlashCommandListener extends ListenerAdapter {
                         new SubcommandData("status", "スコアボードの現在の設定と状態を表示します")
                 );
 
+        CommandData rankModeCmd = Commands.slash("rankmode", "ランク機能（DBへのポイント加算）のON/OFFを切り替えます")
+                .addSubcommands(
+                        new SubcommandData("on", "ランク機能をONにします（DBへポイント加算）"),
+                        new SubcommandData("off", "ランク機能をOFFにします（試合結果のみDiscord送信）"),
+                        new SubcommandData("toggle", "ランク機能のON/OFFを切り替えます"),
+                        new SubcommandData("status", "現在のランク機能ON/OFF状態を確認します")
+                );
+
         CommandData rankCmd = Commands.slash("gbrank", "MCIDからプレイヤーの現在のポイント残高を確認します")
                 .addOption(OptionType.STRING, "mcid", "確認したいプレイヤーのMCID", true);
 
         CommandData topCmd = Commands.slash("gbtop", "現在の総合ランキング（スコアボード）を表示します");
 
-        return List.of(scoreboardCmd, rankCmd, topCmd);
+        return List.of(scoreboardCmd, rankModeCmd, rankCmd, topCmd);
     }
 
     public void shutdown() {
@@ -93,9 +105,45 @@ public class DiscordSlashCommandListener extends ListenerAdapter {
         String name = event.getName();
         switch (name) {
             case "scoreboard" -> handleScoreboard(event);
+            case "rankmode" -> handleRankMode(event);
             case "gbrank" -> handleRank(event);
             case "gbtop" -> handleTop(event);
             default -> {}
+        }
+    }
+
+    private void handleRankMode(SlashCommandInteractionEvent event) {
+        if (!hasAdminPermission(event.getMember())) {
+            event.reply("❗ このコマンドを実行する権限がありません（管理者ロールまたは「サーバー管理」権限が必要です）。")
+                    .setEphemeral(true)
+                    .queue();
+            return;
+        }
+        String sub = event.getSubcommandName();
+        if (sub == null) {
+            event.reply("❗ サブコマンドを指定してください。").setEphemeral(true).queue();
+            return;
+        }
+        boolean current = configSupplier.get().isRankEnabled();
+        switch (sub) {
+            case "on" -> {
+                rankEnabledSetter.apply(true);
+                event.reply("✅ ランク機能を **ON** にしました（試合結果のポイントが DB に加算されます）。").setEphemeral(true).queue();
+            }
+            case "off" -> {
+                rankEnabledSetter.apply(false);
+                event.reply("⏸ ランク機能を **OFF** にしました（ポイント加算は行わず、試合結果のみ Discord に送信されます）。").setEphemeral(true).queue();
+            }
+            case "toggle" -> {
+                boolean next = rankEnabledSetter.apply(!current);
+                event.reply(next
+                        ? "✅ ランク機能を **ON** にしました（DB へポイント加算）。"
+                        : "⏸ ランク機能を **OFF** にしました（試合結果のみ送信）。").setEphemeral(true).queue();
+            }
+            case "status" -> event.reply(current
+                    ? "📊 現在のランク機能: **ON**（DB へポイント加算中）"
+                    : "📊 現在のランク機能: **OFF**（試合結果のみ送信中）").setEphemeral(true).queue();
+            default -> event.reply("❗ 不明なサブコマンドです。").setEphemeral(true).queue();
         }
     }
 

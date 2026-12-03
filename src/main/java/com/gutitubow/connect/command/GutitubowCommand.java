@@ -47,8 +47,10 @@ public class GutitubowCommand implements BasicCommand {
 
         String sub = args[0].toLowerCase();
         switch (sub) {
+            case "rank" -> handleRankToggle(sender, label, args);
             case "sb", "scoreboard" -> handleDiscordScoreboard(sender, label, args);
             case "status" -> {
+                boolean rankOn = plugin.getPluginConfig().isRankEnabled();
                 boolean dbOk = plugin.getDatabaseManager().isConnected();
                 boolean discordOk = plugin.getDiscordService().isConnected();
                 boolean inGame = plugin.getMatchTracker().isMatchInProgress();
@@ -57,6 +59,7 @@ public class GutitubowCommand implements BasicCommand {
                 String sbCh = (dsb.getChannelId() != null && !dsb.getChannelId().isBlank()) ? dsb.getChannelId() : "未設定";
 
                 sender.sendMessage("§6=== GutitubowConnect ステータス ===");
+                sender.sendMessage("§7ランク機能: " + (rankOn ? "§aON（DBへポイント加算）" : "§cOFF（試合結果のみDiscord送信）"));
                 sender.sendMessage("§7PostgreSQL DB: " + (dbOk ? "§a接続済み" : "§c未接続（試合結果はDiscordのみ送信）"));
                 sender.sendMessage("§7Discord Bot: " + (discordOk ? "§a接続済み" : "§c未接続"));
                 sender.sendMessage("§7Discordスコアボード: " + (dsb.isEnabled() ? "§aON" : "§cOFF") + " §7(CH: §f" + sbCh + "§7)");
@@ -112,6 +115,32 @@ public class GutitubowCommand implements BasicCommand {
                 }
             }
             default -> sendHelp(sender, label);
+        }
+    }
+
+    private void handleRankToggle(CommandSender sender, String label, String[] args) {
+        String action = args.length >= 2 ? args[1].toLowerCase() : "toggle";
+        switch (action) {
+            case "status" -> {
+                boolean on = plugin.getPluginConfig().isRankEnabled();
+                sender.sendMessage("§6[GutitubowConnect] ランク機能: "
+                        + (on ? "§aON §7(試合結果をDBへポイント加算します)" : "§cOFF §7(ポイント加算せず試合結果のみDiscordへ送信します)"));
+            }
+            case "on" -> {
+                plugin.setRankEnabled(true);
+                sender.sendMessage("§a[GutitubowConnect] ランク機能を §lON §aにしました（DBへポイント加算します）。");
+            }
+            case "off" -> {
+                plugin.setRankEnabled(false);
+                sender.sendMessage("§7[GutitubowConnect] ランク機能を §c§lOFF §7にしました（ポイント加算せず試合結果のみDiscordへ送信します）。");
+            }
+            case "toggle" -> {
+                boolean next = plugin.toggleRankEnabled();
+                sender.sendMessage(next
+                        ? "§a[GutitubowConnect] ランク機能を §lON §aにしました（DBへポイント加算します）。"
+                        : "§7[GutitubowConnect] ランク機能を §c§lOFF §7にしました（ポイント加算せず試合結果のみDiscordへ送信します）。");
+            }
+            default -> sender.sendMessage("§e使い方: /" + label + " rank <on|off|toggle|status>");
         }
     }
 
@@ -210,6 +239,7 @@ public class GutitubowCommand implements BasicCommand {
 
     private void sendHelp(CommandSender sender, String label) {
         sender.sendMessage("§6=== GutitubowConnect コマンド ===");
+        sender.sendMessage("§e/" + label + " rank <on|off|toggle|status> §7- ランク機能（DBポイント加算）のON/OFF切替");
         sender.sendMessage("§e/" + label + " sb <on|off|toggle|refresh|status> §7- DiscordスコアボードのON/OFF・更新");
         sender.sendMessage("§e/" + label + " status §7- DB・Discord接続状態を確認");
         sender.sendMessage("§e/" + label + " reload §7- config.ymlを再読み込み");
@@ -226,17 +256,22 @@ public class GutitubowCommand implements BasicCommand {
             return List.of();
         }
         if (args.length == 0) {
-            return List.of("sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish");
+            return List.of("rank", "sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish");
         }
         if (args.length == 1) {
             String prefix = args[0].toLowerCase();
-            return List.of("sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish").stream()
+            return List.of("rank", "sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish").stream()
                     .filter(s -> s.startsWith(prefix))
                     .toList();
         }
         if (args.length == 2) {
             String sub = args[0].toLowerCase();
             String prefix = args[1].toLowerCase();
+            if (sub.equals("rank")) {
+                return List.of("on", "off", "toggle", "status").stream()
+                        .filter(s -> s.startsWith(prefix))
+                        .toList();
+            }
             if (sub.equals("sb") || sub.equals("scoreboard")) {
                 return List.of("on", "off", "toggle", "refresh", "status").stream()
                         .filter(s -> s.startsWith(prefix))

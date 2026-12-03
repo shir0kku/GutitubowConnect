@@ -104,9 +104,13 @@ public class DiscordService {
     }
 
     /**
-     * DB未接続時に試合結果のみをDiscord指定チャンネルへ送信する
+     * DB未接続時やランク機能OFF時に試合結果のみをDiscord指定チャンネルへ送信する
      */
     public void sendRawMatchResultsWithoutDb(List<MatchPlayerResult> results) {
+        sendRawMatchResultsWithoutDb(results, "GutitubowConnect • DB未接続のため試合結果のみ送信");
+    }
+
+    public void sendRawMatchResultsWithoutDb(List<MatchPlayerResult> results, String footerText) {
         PluginConfig cfg = this.config;
         JDA currentJda = this.jda;
         if (cfg == null || !cfg.isDiscordEnabled() || currentJda == null || results.isEmpty()) {
@@ -143,7 +147,7 @@ public class DiscordService {
             sb.append("\n");
         }
         eb.setDescription(sb.toString());
-        eb.setFooter("GutitubowConnect • DB未接続のため試合結果のみ送信");
+        eb.setFooter(footerText);
 
         channel.sendMessageEmbeds(eb.build())
                 .setAllowedMentions(Collections.emptyList())

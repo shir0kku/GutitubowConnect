@@ -10,6 +10,9 @@ import java.util.regex.PatternSyntaxException;
 
 public class PluginConfig {
 
+    // Rank feature toggle
+    private volatile boolean rankEnabled;
+
     // Database
     private final String databaseUrl;
     private final String dbHost;
@@ -60,6 +63,8 @@ public class PluginConfig {
     private final boolean trackKillsAndDeaths;
 
     public PluginConfig(FileConfiguration cfg, Logger logger) {
+        this.rankEnabled = cfg.getBoolean("rank.enabled", true);
+
         this.databaseUrl = cfg.getString("database.url", "").trim();
         this.dbHost = cfg.getString("database.host", "localhost").trim();
         this.dbPort = cfg.getInt("database.port", 5432);
@@ -126,6 +131,9 @@ public class PluginConfig {
         }
         return compiled;
     }
+
+    public boolean isRankEnabled() { return rankEnabled; }
+    public void setRankEnabled(boolean rankEnabled) { this.rankEnabled = rankEnabled; }
 
     public String getDatabaseUrl() { return databaseUrl; }
     public String getDbHost() { return dbHost; }

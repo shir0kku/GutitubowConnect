@@ -238,8 +238,10 @@ public class RankService {
 
     /**
      * 1試合分の全プレイヤー結果を計算し、許可クエリ2（UPDATE ... RETURNING points）でDBへ反映する
+     *
+     * @param rankModeEnabled true: ランク増減（TOPキル/最下位/1位防衛ペナルティ）を含める / false: キル・ヒット分のみ加算
      */
-    public BatchProcessOutcome processMatchResults(List<MatchPlayerResult> matchResults) throws SQLException {
+    public BatchProcessOutcome processMatchResults(List<MatchPlayerResult> matchResults, boolean rankModeEnabled) throws SQLException {
         List<PointUpdateResult> updates = new ArrayList<>();
         List<MatchPlayerResult> unregistered = new ArrayList<>();
 
@@ -247,11 +249,14 @@ public class RankService {
             throw new SQLException("データベース未接続のため試合結果を保存できません。");
         }
 
-        Optional<String> preMatchTopMcid = getCurrentTopPlayerMcid();
+        Optional<String> preMatchTopMcid = rankModeEnabled ? getCurrentTopPlayerMcid() : Optional.empty();
         Map<String, Integer> pendingTotals = new ConcurrentHashMap<>();
         boolean pendingModified = false;
 
         for (MatchPlayerResult mr : matchResults) {
+            boolean applyKilledFirst = rankModeEnabled && mr.killedFirst();
+            boolean applyIsLast = rankModeEnabled && mr.isLast();
+
             // クエリ1で登録有無と更新前残高を確認（未登録ユーザーはDBにINSERTせず一時保留）
             Optional<RankUser> optOld = db.findUserByMcid(mr.mcid());
             if (optOld.isEmpty()) {
@@ -259,8 +264,8 @@ public class RankService {
                 int pendingDelta = RankCalculator.calculate(
                         mr.hits(),
                         mr.kills(),
-                        mr.killedFirst(),
-                        mr.isLast(),
+                        applyKilledFirst,
+                        applyIsLast,
                         false,
                         false
                 );
@@ -281,7 +286,8 @@ public class RankService {
             }
 
             RankUser oldUser = optOld.get();
-            boolean wasFirst = preMatchTopMcid.isPresent()
+            boolean wasFirst = rankModeEnabled
+                    && preMatchTopMcid.isPresent()
                     && oldUser.gameUsername() != null
                     && oldUser.gameUsername().equalsIgnoreCase(preMatchTopMcid.get())
                     && mr.placement() > 1;
@@ -291,8 +297,8 @@ public class RankService {
             int delta = RankCalculator.calculate(
                     mr.hits(),
                     mr.kills(),
-                    mr.killedFirst(),
-                    mr.isLast(),
+                    applyKilledFirst,
+                    applyIsLast,
                     wasKing,
                     wasFirst
             );

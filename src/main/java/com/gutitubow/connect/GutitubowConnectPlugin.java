@@ -231,7 +231,7 @@ public class GutitubowConnectPlugin extends JavaPlugin {
     }
 
     private void handlePlayerJoinAsync(Player player) {
-        if (!pluginConfig.isRankEnabled() || !databaseManager.isConnected()) {
+        if (!databaseManager.isConnected()) {
             return;
         }
         String mcid = player.getName();
@@ -273,7 +273,7 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         }
         // 15秒ごとに未登録オンラインプレイヤーと保留ポイントの登録完了をチェックして即時反映
         registrationWatchTask = Bukkit.getScheduler().runTaskTimerAsynchronously(this, () -> {
-            if (!pluginConfig.isRankEnabled() || !databaseManager.isConnected()) {
+            if (!databaseManager.isConnected()) {
                 return;
             }
             var flushed = rankService.flushPendingPoints();

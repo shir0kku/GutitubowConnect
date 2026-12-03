@@ -160,7 +160,7 @@ public class DiscordService {
     /**
      * DB保存済みの試合結果とポイント増減をDiscord指定チャンネルへ送信する
      */
-    public void sendMatchResults(List<PointUpdateResult> updates, List<MatchPlayerResult> unregistered) {
+    public void sendMatchResults(List<PointUpdateResult> updates, List<MatchPlayerResult> unregistered, boolean rankModeEnabled) {
         PluginConfig cfg = this.config;
         JDA currentJda = this.jda;
         if (cfg == null || !cfg.isDiscordEnabled() || currentJda == null) {
@@ -180,7 +180,7 @@ public class DiscordService {
         }
 
         if (cfg.isDiscordSendMatchSummary() && (updates.size() + unregistered.size()) > 0) {
-            MessageEmbed summary = buildSummaryEmbed(updates, unregistered);
+            MessageEmbed summary = buildSummaryEmbed(updates, unregistered, rankModeEnabled);
             channel.sendMessageEmbeds(summary)
                     .setAllowedMentions(Collections.emptyList())
                     .queue(
@@ -190,7 +190,7 @@ public class DiscordService {
         }
 
         for (PointUpdateResult update : updates) {
-            MessageEmbed embed = buildPlayerResultEmbed(update);
+            MessageEmbed embed = buildPlayerResultEmbed(update, rankModeEnabled);
             channel.sendMessageEmbeds(embed)
                     .setAllowedMentions(Collections.emptyList())
                     .queue(
@@ -200,7 +200,7 @@ public class DiscordService {
         }
     }
 
-    private MessageEmbed buildSummaryEmbed(List<PointUpdateResult> updates, List<MatchPlayerResult> unregistered) {
+    private MessageEmbed buildSummaryEmbed(List<PointUpdateResult> updates, List<MatchPlayerResult> unregistered, boolean rankModeEnabled) {
         EmbedBuilder eb = new EmbedBuilder();
         eb.setTitle("🏹 Gutitubow 試合結果まとめ");
         eb.setColor(new Color(0xF5A623));
@@ -222,11 +222,13 @@ public class DiscordService {
             }
         }
         eb.setDescription(sb.toString());
-        eb.setFooter("GutitubowConnect • ランク／ロールは ranker Bot 側の同期時に反映されます");
+        eb.setFooter(rankModeEnabled
+                ? "GutitubowConnect • ランク機能ON（ランク／ロールは ranker Bot 側の同期時に反映）"
+                : "GutitubowConnect • ランク機能OFF（キル・ヒット分のみポイント加算）");
         return eb.build();
     }
 
-    private MessageEmbed buildPlayerResultEmbed(PointUpdateResult u) {
+    private MessageEmbed buildPlayerResultEmbed(PointUpdateResult u, boolean rankModeEnabled) {
         RankUser newUser = u.newUser();
         MatchPlayerResult mr = u.matchResult();
         int diff = newUser.points() - u.oldUser().points();
@@ -253,12 +255,14 @@ public class DiscordService {
                 false
         );
 
-        eb.addField("🪙 ポイントの増減", formatPointsDiff(u), false);
-        eb.setFooter("GutitubowConnect • ポイント即時反映済み（ランク同期は Bot 側で実行）");
+        eb.addField("🪙 ポイントの増減", formatPointsDiff(u, rankModeEnabled), false);
+        eb.setFooter(rankModeEnabled
+                ? "GutitubowConnect • ポイント即時反映済み（ランク同期は Bot 側で実行）"
+                : "GutitubowConnect • ランク機能OFF（キル・ヒット分のみ加算）");
         return eb.build();
     }
 
-    private String formatPointsDiff(PointUpdateResult u) {
+    private String formatPointsDiff(PointUpdateResult u, boolean rankModeEnabled) {
         int oldPoints = u.oldUser().points();
         int newPoints = u.newUser().points();
         MatchPlayerResult mr = u.matchResult();
@@ -269,17 +273,19 @@ public class DiscordService {
             sign.append("± 0");
         } else {
             int baseHitsKills = mr.kills() * 5 + mr.hits();
-            if (mr.killedFirst()) {
-                sign.append("+ 15 (KILLED TOP PLAYER IN LEADERBOARD)\n");
-            }
-            if (mr.isLast()) {
-                sign.append("- 5 (BOTTOM PENALTY)\n");
-            }
-            if (u.wasKing()) {
-                sign.append("- 15 (TOP 4 PLAYER RANKING LOSS PENALTY)\n");
-            }
-            if (u.wasFirst()) {
-                sign.append("- 3 (RANKING LOSS PENALTY)\n");
+            if (rankModeEnabled) {
+                if (mr.killedFirst()) {
+                    sign.append("+ 15 (KILLED TOP PLAYER IN LEADERBOARD)\n");
+                }
+                if (mr.isLast()) {
+                    sign.append("- 5 (BOTTOM PENALTY)\n");
+                }
+                if (u.wasKing()) {
+                    sign.append("- 15 (TOP 4 PLAYER RANKING LOSS PENALTY)\n");
+                }
+                if (u.wasFirst()) {
+                    sign.append("- 3 (RANKING LOSS PENALTY)\n");
+                }
             }
             sign.append("+ HITS, KILLS: ").append(baseHitsKills);
         }

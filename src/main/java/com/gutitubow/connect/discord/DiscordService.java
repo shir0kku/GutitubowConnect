@@ -212,11 +212,9 @@ public class DiscordService {
                     u.oldUser().points(), u.newUser().points(), diffStr));
         }
         if (!unregistered.isEmpty()) {
-            sb.append("\n*DB未登録（ポイント未加算）:* ");
-            for (int i = 0; i < unregistered.size(); i++) {
-                MatchPlayerResult m = unregistered.get(i);
-                if (i > 0) sb.append(", ");
-                sb.append(String.format("%d位 `%s` (K:%d/H:%d)", m.placement(), m.mcid(), m.kills(), m.hits()));
+            sb.append("\n*DB未登録（ポイント一時保留中 — Discordで `/set mcid:<MCID>` を実行すると自動反映されます）:*\n");
+            for (MatchPlayerResult m : unregistered) {
+                sb.append(String.format("- %d位 `%s` (キル:%d / ヒット:%d)\n", m.placement(), m.mcid(), m.kills(), m.hits()));
             }
         }
         eb.setDescription(sb.toString());

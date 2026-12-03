@@ -14,6 +14,9 @@ import com.gutitubow.connect.tracker.ScoreboardDataReader;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -70,6 +73,12 @@ public class GutitubowConnectPlugin extends JavaPlugin {
 
         // イベントリスナー登録
         getServer().getPluginManager().registerEvents(new CombatFallbackListener(this::getPluginConfig, matchTracker), this);
+        getServer().getPluginManager().registerEvents(new Listener() {
+            @EventHandler
+            public void onJoin(PlayerJoinEvent event) {
+                handlePlayerJoinAsync(event.getPlayer());
+            }
+        }, this);
 
         // Log4j インターセプター接続
         this.logInterceptor = new Log4jChatInterceptor(matchTracker::handleMessageLine);
@@ -181,12 +190,64 @@ public class GutitubowConnectPlugin extends JavaPlugin {
             if (!databaseManager.isConnected()) {
                 return;
             }
+            var flushed = rankService.flushPendingPoints();
+            notifyFlushedPlayersOnMainThread(flushed);
             List<String> onlineNames = Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
             rankService.refreshCache(onlineNames);
             if (discordService.isConnected() && discordScoreboardManager.isEnabled()) {
                 discordScoreboardManager.refreshNow(false);
             }
         }, periodTicks, periodTicks);
+    }
+
+    private void handlePlayerJoinAsync(Player player) {
+        if (!databaseManager.isConnected()) {
+            return;
+        }
+        String mcid = player.getName();
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            // 保留ポイントがあれば登録チェック＆自動反映
+            var flushed = rankService.flushPendingPoints();
+            notifyFlushedPlayersOnMainThread(flushed);
+            boolean justFlushed = flushed.stream().anyMatch(f -> f.mcid().equalsIgnoreCase(mcid));
+            if (justFlushed) {
+                if (discordService.isConnected() && discordScoreboardManager.isEnabled()) {
+                    discordScoreboardManager.refreshNow(false);
+                }
+                return;
+            }
+            try {
+                var opt = databaseManager.findUserByMcid(mcid);
+                if (opt.isPresent()) {
+                    rankService.updateCachedUser(opt.get());
+                } else {
+                    int pending = rankService.getPendingPoints(mcid);
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        if (!player.isOnline()) return;
+                        player.sendMessage("§e[Gutitubow] §fまだランクDBに未登録です。Discordで §b/set mcid:" + mcid + " §f（統合版は §bis_bedrock:True§f）を実行してください。");
+                        if (pending > 0) {
+                            player.sendMessage("§7（現在 §e" + pending + " P §7を一時保留中です。登録すると自動反映されます）");
+                        }
+                    });
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void notifyFlushedPlayersOnMainThread(List<RankService.FlushedPendingResult> flushed) {
+        if (flushed.isEmpty()) {
+            return;
+        }
+        Bukkit.getScheduler().runTask(this, () -> {
+            for (var f : flushed) {
+                Player p = Bukkit.getPlayerExact(f.mcid());
+                if (p != null && p.isOnline()) {
+                    p.sendMessage("§a[Gutitubow] 登録を確認しました！保留していた §e+" + f.addedPoints()
+                            + " P §aを自動反映しました（現在: §e" + f.newTotalPoints() + " P§a）。");
+                }
+            }
+        });
     }
 
     private void startMatchSnapshotTask() {

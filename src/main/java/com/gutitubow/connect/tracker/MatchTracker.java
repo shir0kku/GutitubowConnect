@@ -462,10 +462,24 @@ public class MatchTracker {
                     discordScoreboardManager.refreshNow(false);
                 }
 
+                // 未登録プレイヤーにゲーム内チャットで /set 登録を案内
+                if (!outcome.unregisteredPlayers().isEmpty()) {
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        for (MatchPlayerResult mr : outcome.unregisteredPlayers()) {
+                            Player online = Bukkit.getPlayerExact(mr.mcid());
+                            if (online != null && online.isOnline()) {
+                                int pendingTotal = outcome.pendingTotalsByMcid().getOrDefault(mr.mcid(), 0);
+                                online.sendMessage("§e[Gutitubow] §fDB未登録のためポイントを一時保留しました（保留合計: §e" + pendingTotal + " P§f）。");
+                                online.sendMessage("§7Discordで §b/set mcid:" + online.getName() + " §7（統合版は §bis_bedrock:True§7）を実行すると自動反映されます。");
+                            }
+                        }
+                    });
+                }
+
                 if (feedbackCallback != null) {
                     Bukkit.getScheduler().runTask(plugin, () -> {
                         if (outcome.updates().isEmpty()) {
-                            feedbackCallback.accept("§c対象プレイヤーがDBに未登録のため保存できませんでした（Discordで /set を実行してください）。");
+                            feedbackCallback.accept("§e対象プレイヤーがDB未登録のためポイントを一時保留し、Discordへ送信しました（Discordで /set mcid:<MCID> を実行すると自動反映されます）。");
                         } else {
                             var u = outcome.updates().get(0);
                             feedbackCallback.accept(String.format(

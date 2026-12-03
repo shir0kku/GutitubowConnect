@@ -30,23 +30,47 @@ public class RankService {
 
     public record BatchProcessOutcome(
             List<PointUpdateResult> updates,
-            List<MatchPlayerResult> unregisteredPlayers
+            List<MatchPlayerResult> unregisteredPlayers,
+            Map<String, Integer> pendingTotalsByMcid
     ) {
+    }
+
+    public record FlushedPendingResult(
+            String mcid,
+            int addedPoints,
+            int newTotalPoints
+    ) {
+    }
+
+    private static final class PendingEntry {
+        String mcid;
+        int points;
+        int matches;
+
+        PendingEntry(String mcid, int points, int matches) {
+            this.mcid = mcid;
+            this.points = points;
+            this.matches = matches;
+        }
     }
 
     private final Plugin plugin;
     private final DatabaseManager db;
     private final Logger logger;
     private final File cacheFile;
+    private final File pendingFile;
 
     private final Map<String, RankUser> cachedUsersByMcid = new ConcurrentHashMap<>();
+    private final Map<String, PendingEntry> pendingPointsByMcid = new ConcurrentHashMap<>();
 
     public RankService(Plugin plugin, DatabaseManager db, Logger logger) {
         this.plugin = plugin;
         this.db = db;
         this.logger = logger;
         this.cacheFile = new File(plugin.getDataFolder(), "points-cache.yml");
+        this.pendingFile = new File(plugin.getDataFolder(), "pending-points.yml");
         loadCacheFromDisk();
+        loadPendingFromDisk();
     }
 
     public boolean isDatabaseConnected() {
@@ -85,6 +109,92 @@ public class RankService {
         } catch (IOException e) {
             logger.warning("points-cache.yml の保存に失敗しました: " + e.getMessage());
         }
+    }
+
+    private void loadPendingFromDisk() {
+        if (!pendingFile.exists()) {
+            return;
+        }
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(pendingFile);
+        for (String key : yaml.getKeys(false)) {
+            String mcid = yaml.getString(key + ".mcid", key);
+            int points = yaml.getInt(key + ".points", 0);
+            int matches = yaml.getInt(key + ".matches", 1);
+            if (mcid != null && !mcid.isBlank() && points != 0) {
+                pendingPointsByMcid.put(mcid.toLowerCase(Locale.ROOT), new PendingEntry(mcid, points, matches));
+            }
+        }
+    }
+
+    private synchronized void savePendingToDisk() {
+        YamlConfiguration yaml = new YamlConfiguration();
+        for (Map.Entry<String, PendingEntry> e : pendingPointsByMcid.entrySet()) {
+            PendingEntry p = e.getValue();
+            String safeKey = e.getKey().replace(".", "_dot_");
+            yaml.set(safeKey + ".mcid", p.mcid);
+            yaml.set(safeKey + ".points", p.points);
+            yaml.set(safeKey + ".matches", p.matches);
+        }
+        try {
+            if (!plugin.getDataFolder().exists()) {
+                plugin.getDataFolder().mkdirs();
+            }
+            yaml.save(pendingFile);
+        } catch (IOException e) {
+            logger.warning("pending-points.yml の保存に失敗しました: " + e.getMessage());
+        }
+    }
+
+    public int getPendingPoints(String mcid) {
+        if (mcid == null) {
+            return 0;
+        }
+        PendingEntry e = pendingPointsByMcid.get(mcid.toLowerCase(Locale.ROOT));
+        return e != null ? e.points : 0;
+    }
+
+    /**
+     * 保留中の未登録プレイヤーが Discord の /set で登録済みになっていれば、
+     * 保留ポイントを Neon DB へ自動合算する（許可クエリ2のみ使用）
+     */
+    public List<FlushedPendingResult> flushPendingPoints() {
+        List<FlushedPendingResult> flushed = new ArrayList<>();
+        if (!db.isConnected() || pendingPointsByMcid.isEmpty()) {
+            return flushed;
+        }
+        boolean modified = false;
+        for (Map.Entry<String, PendingEntry> entry : new ArrayList<>(pendingPointsByMcid.entrySet())) {
+            String key = entry.getKey();
+            PendingEntry p = entry.getValue();
+            try {
+                Optional<RankUser> opt = db.findUserByMcid(p.mcid);
+                if (opt.isEmpty()) {
+                    continue;
+                }
+                OptionalInt updated = db.addPoints(p.mcid, p.points);
+                if (updated.isPresent()) {
+                    int newTotal = updated.getAsInt();
+                    pendingPointsByMcid.remove(key);
+                    modified = true;
+
+                    RankUser u = opt.get();
+                    cachedUsersByMcid.put(u.gameUsername().toLowerCase(Locale.ROOT),
+                            new RankUser(0L, newTotal, 0, u.gameUsername(), u.isBedrock()));
+
+                    flushed.add(new FlushedPendingResult(u.gameUsername(), p.points, newTotal));
+                    logger.info("保留ポイントを自動反映しました: " + u.gameUsername()
+                            + " (+" + p.points + "P -> " + newTotal + "P)");
+                }
+            } catch (SQLException e) {
+                logger.warning("保留ポイント反映中にDBエラー (" + p.mcid + "): " + e.getMessage());
+                break;
+            }
+        }
+        if (modified) {
+            savePendingToDisk();
+            saveCacheToDisk();
+        }
+        return flushed;
     }
 
     /**
@@ -138,13 +248,35 @@ public class RankService {
         }
 
         Optional<String> preMatchTopMcid = getCurrentTopPlayerMcid();
+        Map<String, Integer> pendingTotals = new ConcurrentHashMap<>();
+        boolean pendingModified = false;
 
         for (MatchPlayerResult mr : matchResults) {
-            // クエリ1で登録有無と更新前残高を確認（未登録ユーザーは作成しない）
+            // クエリ1で登録有無と更新前残高を確認（未登録ユーザーはDBにINSERTせず一時保留）
             Optional<RankUser> optOld = db.findUserByMcid(mr.mcid());
             if (optOld.isEmpty()) {
                 unregistered.add(mr);
-                logger.info("DB未登録プレイヤーをスキップしました: " + mr.mcid() + "（Discord側でMCID登録が必要です）");
+                int pendingDelta = RankCalculator.calculate(
+                        mr.hits(),
+                        mr.kills(),
+                        mr.killedFirst(),
+                        mr.isLast(),
+                        false,
+                        false
+                );
+                String key = mr.mcid().toLowerCase(Locale.ROOT);
+                PendingEntry updatedPending = pendingPointsByMcid.compute(key, (k, existing) -> {
+                    if (existing == null) {
+                        return new PendingEntry(mr.mcid(), Math.max(0, pendingDelta), 1);
+                    }
+                    existing.points = Math.max(0, existing.points + pendingDelta);
+                    existing.matches += 1;
+                    return existing;
+                });
+                pendingTotals.put(mr.mcid(), updatedPending.points);
+                pendingModified = true;
+                logger.info("DB未登録プレイヤーのポイントを一時保留しました: " + mr.mcid()
+                        + " (今回: " + pendingDelta + "P / 保留合計: " + updatedPending.points + "P)");
                 continue;
             }
 
@@ -154,7 +286,6 @@ public class RankService {
                     && oldUser.gameUsername().equalsIgnoreCase(preMatchTopMcid.get())
                     && mr.placement() > 1;
 
-            // ranks テーブルは権限外のため wasKing は false とし、ポイント増減のみ反映
             boolean wasKing = false;
 
             int delta = RankCalculator.calculate(
@@ -165,6 +296,13 @@ public class RankService {
                     wasKing,
                     wasFirst
             );
+
+            // 過去に保留されていたポイントがあれば同時に合算してクリア
+            PendingEntry prevPending = pendingPointsByMcid.remove(mr.mcid().toLowerCase(Locale.ROOT));
+            if (prevPending != null) {
+                delta += prevPending.points;
+                pendingModified = true;
+            }
 
             // クエリ2: UPDATE users SET points = GREATEST(0, points + ?) WHERE lower(game_username) = lower(?) RETURNING points
             OptionalInt updatedPoints = db.addPoints(mr.mcid(), delta);
@@ -199,8 +337,11 @@ public class RankService {
         if (!updates.isEmpty()) {
             saveCacheToDisk();
         }
+        if (pendingModified) {
+            savePendingToDisk();
+        }
 
-        return new BatchProcessOutcome(updates, unregistered);
+        return new BatchProcessOutcome(updates, unregistered, pendingTotals);
     }
 
     public Optional<String> getCurrentTopPlayerMcid() {

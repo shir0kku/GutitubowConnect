@@ -11,12 +11,15 @@ import com.gutitubow.connect.tracker.CombatFallbackListener;
 import com.gutitubow.connect.tracker.Log4jChatInterceptor;
 import com.gutitubow.connect.tracker.MatchTracker;
 import com.gutitubow.connect.tracker.ScoreboardDataReader;
+import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import org.bukkit.Bukkit;
-import org.bukkit.command.PluginCommand;
+import org.bukkit.permissions.Permission;
+import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.function.Consumer;
 
 public class GutitubowConnectPlugin extends JavaPlugin {
@@ -72,13 +75,17 @@ public class GutitubowConnectPlugin extends JavaPlugin {
             logInterceptor.attach();
         }
 
-        // コマンド登録
-        GutitubowCommand gbcCmd = new GutitubowCommand(this, scoreboardDataReader);
-        PluginCommand gbc = getCommand("gbconnect");
-        if (gbc != null) {
-            gbc.setExecutor(gbcCmd);
-            gbc.setTabCompleter(gbcCmd);
+        // 権限登録（Paper プラグイン仕様）
+        Permission adminPerm = new Permission("gutitubowconnect.admin", "GutitubowConnectの管理コマンド実行を許可", PermissionDefault.OP);
+        if (getServer().getPluginManager().getPermission(adminPerm.getName()) == null) {
+            getServer().getPluginManager().addPermission(adminPerm);
         }
+
+        // Paper Lifecycle API でコマンド登録
+        GutitubowCommand gbcCmd = new GutitubowCommand(this, scoreboardDataReader);
+        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
+                event.registrar().register("gbconnect", "GutitubowConnectの管理コマンド", List.of("gbc"), gbcCmd)
+        );
 
         // DB・Discord接続はメインスレッドを止めないよう非同期で初期化
         connectServicesAsync(null);

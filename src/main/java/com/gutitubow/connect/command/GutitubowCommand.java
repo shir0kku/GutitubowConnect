@@ -4,19 +4,21 @@ import com.gutitubow.connect.GutitubowConnectPlugin;
 import com.gutitubow.connect.discord.DiscordScoreboardManager;
 import com.gutitubow.connect.model.MatchPlayerResult;
 import com.gutitubow.connect.tracker.ScoreboardDataReader;
+import io.papermc.paper.command.brigadier.BasicCommand;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.bukkit.Bukkit;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
-import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
- * /gbconnect <sb|status|reload|debug|dump-sb|record|finish>
+ * Paper ネイティブコマンド: /gbconnect <sb|status|reload|debug|dump-sb|record|finish>
  */
-public class GutitubowCommand implements CommandExecutor, TabCompleter {
+public class GutitubowCommand implements BasicCommand {
+
+    private static final String ADMIN_PERMISSION = "gutitubowconnect.admin";
 
     private final GutitubowConnectPlugin plugin;
     private final ScoreboardDataReader scoreboardReader;
@@ -27,13 +29,20 @@ public class GutitubowCommand implements CommandExecutor, TabCompleter {
     }
 
     @Override
-    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+    public String permission() {
+        return ADMIN_PERMISSION;
+    }
+
+    @Override
+    public void execute(CommandSourceStack source, String[] args) {
+        CommandSender sender = source.getSender();
         if (!checkAdmin(sender)) {
-            return true;
+            return;
         }
+        String label = "gbconnect";
         if (args.length == 0) {
             sendHelp(sender, label);
-            return true;
+            return;
         }
 
         String sub = args[0].toLowerCase();
@@ -48,7 +57,7 @@ public class GutitubowCommand implements CommandExecutor, TabCompleter {
                 String sbCh = (dsb.getChannelId() != null && !dsb.getChannelId().isBlank()) ? dsb.getChannelId() : "未設定";
 
                 sender.sendMessage("§6=== GutitubowConnect ステータス ===");
-                sender.sendMessage("§7PostgreSQL DB: " + (dbOk ? "§a接続済み" : "§c未接続"));
+                sender.sendMessage("§7PostgreSQL DB: " + (dbOk ? "§a接続済み" : "§c未接続（試合結果はDiscordのみ送信）"));
                 sender.sendMessage("§7Discord Bot: " + (discordOk ? "§a接続済み" : "§c未接続"));
                 sender.sendMessage("§7Discordスコアボード: " + (dsb.isEnabled() ? "§aON" : "§cOFF") + " §7(CH: §f" + sbCh + "§7)");
                 sender.sendMessage("§7試合計測状態: " + (inGame ? "§e試合中" : "§7待機中"));
@@ -82,10 +91,9 @@ public class GutitubowCommand implements CommandExecutor, TabCompleter {
                 plugin.getMatchTracker().finalizeMatchOnMainThread();
             }
             case "record" -> {
-                // /gbconnect record <mcid> <順位> <ヒット> <キル> [killedFirst] [isLast]
                 if (args.length < 5) {
                     sender.sendMessage("§e使い方: /" + label + " record <mcid> <順位> <ヒット> <キル> [killedFirst:true/false] [isLast:true/false]");
-                    return true;
+                    return;
                 }
                 try {
                     String mcid = args[1];
@@ -96,7 +104,7 @@ public class GutitubowCommand implements CommandExecutor, TabCompleter {
                     boolean isLast = args.length >= 7 && Boolean.parseBoolean(args[6]);
 
                     MatchPlayerResult mr = new MatchPlayerResult(mcid, rank, hits, kills, killedFirst, isLast);
-                    sender.sendMessage("§e[GutitubowConnect] DB保存・Discord送信中...");
+                    sender.sendMessage("§e[GutitubowConnect] 送信処理中...");
                     plugin.getMatchTracker().recordManualResult(mr, sender::sendMessage);
                 } catch (NumberFormatException e) {
                     sender.sendMessage("§c順位・ヒット数・キル数は数値で入力してください。");
@@ -104,7 +112,6 @@ public class GutitubowCommand implements CommandExecutor, TabCompleter {
             }
             default -> sendHelp(sender, label);
         }
-        return true;
     }
 
     private void handleDiscordScoreboard(CommandSender sender, String label, String[] args) {
@@ -148,8 +155,8 @@ public class GutitubowCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean checkAdmin(CommandSender sender) {
-        if (!sender.hasPermission("gutitubowconnect.admin")) {
-            sender.sendMessage("§c権限がありません (gutitubowconnect.admin)。");
+        if (!sender.hasPermission(ADMIN_PERMISSION)) {
+            sender.sendMessage("§c権限がありません (" + ADMIN_PERMISSION + ")。");
             return false;
         }
         return true;
@@ -167,38 +174,44 @@ public class GutitubowCommand implements CommandExecutor, TabCompleter {
     }
 
     @Override
-    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (!sender.hasPermission("gutitubowconnect.admin")) {
+    public Collection<String> suggest(CommandSourceStack source, String[] args) {
+        if (!source.getSender().hasPermission(ADMIN_PERMISSION)) {
             return List.of();
         }
+        if (args.length == 0) {
+            return List.of("sb", "status", "reload", "debug", "dump-sb", "record", "finish");
+        }
         if (args.length == 1) {
+            String prefix = args[0].toLowerCase();
             return List.of("sb", "status", "reload", "debug", "dump-sb", "record", "finish").stream()
-                    .filter(s -> s.startsWith(args[0].toLowerCase()))
+                    .filter(s -> s.startsWith(prefix))
                     .toList();
         }
         if (args.length == 2) {
             String sub = args[0].toLowerCase();
+            String prefix = args[1].toLowerCase();
             if (sub.equals("sb") || sub.equals("scoreboard")) {
                 return List.of("on", "off", "toggle", "refresh", "status").stream()
-                        .filter(s -> s.startsWith(args[1].toLowerCase()))
+                        .filter(s -> s.startsWith(prefix))
                         .toList();
             }
             if (sub.equals("debug")) {
                 return List.of("on", "off").stream()
-                        .filter(s -> s.startsWith(args[1].toLowerCase()))
+                        .filter(s -> s.startsWith(prefix))
                         .toList();
             }
             if (sub.equals("record")) {
                 return Bukkit.getOnlinePlayers().stream()
                         .map(Player::getName)
-                        .filter(n -> n.toLowerCase().startsWith(args[1].toLowerCase()))
+                        .filter(n -> n.toLowerCase().startsWith(prefix))
                         .toList();
             }
         }
         if (args.length == 6 || args.length == 7) {
             if (args[0].equalsIgnoreCase("record")) {
+                String prefix = args[args.length - 1].toLowerCase();
                 return List.of("false", "true").stream()
-                        .filter(s -> s.startsWith(args[args.length - 1].toLowerCase()))
+                        .filter(s -> s.startsWith(prefix))
                         .toList();
             }
         }

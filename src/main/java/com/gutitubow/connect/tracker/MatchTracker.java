@@ -370,6 +370,16 @@ public class MatchTracker {
     private void submitResultsAsync(List<MatchPlayerResult> results, Consumer<String> feedbackCallback) {
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
+                if (!rankService.isDatabaseConnected()) {
+                    plugin.getLogger().info("DB未接続のため保存をスキップし、試合結果のみDiscordへ送信します。");
+                    discordService.sendRawMatchResultsWithoutDb(results);
+                    if (feedbackCallback != null) {
+                        Bukkit.getScheduler().runTask(plugin, () ->
+                                feedbackCallback.accept("§eDB未接続のため保存をスキップし、試合結果のみDiscordへ送信しました。"));
+                    }
+                    return;
+                }
+
                 RankService.BatchProcessOutcome outcome = rankService.processMatchResults(results);
                 discordService.sendMatchResults(outcome.updates(), outcome.unregisteredPlayers());
 

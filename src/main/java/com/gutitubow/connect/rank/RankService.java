@@ -42,6 +42,10 @@ public class RankService {
         this.logger = logger;
     }
 
+    public boolean isDatabaseConnected() {
+        return db.isConnected();
+    }
+
     /**
      * DBから最新ランキング・ランク定義を読み込んでキャッシュを更新する（非同期スレッドから呼び出し）
      */

@@ -109,6 +109,56 @@ public class DiscordService {
     }
 
     /**
+     * DB未接続時に試合結果のみをDiscord指定チャンネルへ送信する
+     */
+    public void sendRawMatchResultsWithoutDb(List<MatchPlayerResult> results) {
+        PluginConfig cfg = this.config;
+        JDA currentJda = this.jda;
+        if (cfg == null || !cfg.isDiscordEnabled() || currentJda == null || results.isEmpty()) {
+            return;
+        }
+
+        String channelId = cfg.getDiscordResultChannelId();
+        if (channelId == null || channelId.isBlank()) {
+            logger.warning("discord.result-channel-id が未設定のため試合結果を送信できません。");
+            return;
+        }
+
+        TextChannel channel = currentJda.getTextChannelById(channelId);
+        if (channel == null) {
+            logger.warning("指定されたDiscordチャンネルが見つかりません: " + channelId);
+            return;
+        }
+
+        EmbedBuilder eb = new EmbedBuilder();
+        eb.setTitle("🏹 Gutitubow 試合結果");
+        eb.setColor(new Color(0xF5A623));
+        eb.setTimestamp(Instant.now());
+
+        StringBuilder sb = new StringBuilder();
+        for (MatchPlayerResult m : results) {
+            sb.append(String.format("**%d位** `%s` — キル: `%d` / ヒット: `%d`",
+                    m.placement(), m.mcid(), m.kills(), m.hits()));
+            if (m.killedFirst()) {
+                sb.append(" 🎯TOPキル");
+            }
+            if (m.isLast()) {
+                sb.append(" (最下位)");
+            }
+            sb.append("\n");
+        }
+        eb.setDescription(sb.toString());
+        eb.setFooter("GutitubowConnect • DB未接続のため試合結果のみ送信");
+
+        channel.sendMessageEmbeds(eb.build())
+                .setAllowedMentions(Collections.emptyList())
+                .queue(
+                        ok -> {},
+                        err -> logger.warning("試合結果送信に失敗: " + err.getMessage())
+                );
+    }
+
+    /**
      * 試合結果一覧をDiscord指定チャンネルに送信し、ランク変動者のロールを更新する（非同期スレッドから呼び出し）
      */
     public void sendMatchResults(List<PointUpdateResult> updates, List<MatchPlayerResult> unregistered) {

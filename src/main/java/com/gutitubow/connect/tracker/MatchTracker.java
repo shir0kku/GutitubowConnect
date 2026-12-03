@@ -55,6 +55,7 @@ public class MatchTracker {
     private final ScoreboardDataReader scoreboardReader;
 
     private final AtomicBoolean matchInProgress = new AtomicBoolean(false);
+    private final AtomicBoolean awaitingPostGameResults = new AtomicBoolean(false);
     private volatile BukkitTask pendingFinalizeTask;
 
     // 試合中に収集するデータ
@@ -112,7 +113,8 @@ public class MatchTracker {
             onMatchStart();
         }
 
-        // 2. 試合結果行パース
+        // 2. 試合結果行パース（Game Set! 後の順位行や結果行を計測）
+        boolean matchedResult = false;
         for (Pattern p : cfg.getResultLinePatterns()) {
             Matcher m = p.matcher(line);
             if (m.find()) {
@@ -125,6 +127,7 @@ public class MatchTracker {
                         Integer hits = parseOptionalInt(safeGroup(m, "hits"));
                         chatResults.put(player.toLowerCase(Locale.ROOT), new ParsedChatResult(player, rank, kills, hits));
                         participants.add(player);
+                        matchedResult = true;
                         if (cfg.isReaderDebug()) {
                             plugin.getLogger().info("[DEBUG-PARSED-RESULT] player=" + player
                                     + " rank=" + rank + " kills=" + kills + " hits=" + hits);
@@ -134,6 +137,11 @@ public class MatchTracker {
                     break;
                 }
             }
+        }
+
+        // Game Set! 後に順位行が届いた場合、確定タイマーを少し延長して全行を取りこぼさないようにする
+        if (matchedResult && awaitingPostGameResults.get()) {
+            scheduleFinalize(cfg.getFinalizeDelayTicks());
         }
 
         // 3. キルログパース（killed_first 判定＋キル数集計）
@@ -165,15 +173,18 @@ public class MatchTracker {
             }
         }
 
-        // 5. 試合終了検知
+        // 5. 試合終了検知（Game Set! など）
         Pattern endPat = cfg.getGameEndPattern();
         if (endPat != null && endPat.matcher(line).find()) {
+            awaitingPostGameResults.set(true);
+            plugin.getLogger().info("試合終了（Game Set! 等）を検知しました。順位ログを計測中...");
             scheduleFinalize(cfg.getFinalizeDelayTicks());
         }
     }
 
     private void onMatchStart() {
         resetMatchBuffer();
+        awaitingPostGameResults.set(false);
         matchInProgress.set(true);
         plugin.getLogger().info("Gutitubowの試合開始を検知しました。結果の計測を開始します。");
 
@@ -232,6 +243,7 @@ public class MatchTracker {
     public void finalizeMatchOnMainThread() {
         pendingFinalizeTask = null;
         matchInProgress.set(false);
+        awaitingPostGameResults.set(false);
 
         PluginConfig cfg = configSupplier.get();
         ScoreboardDataReader.Snapshot sbSnapshot = scoreboardReader.readSnapshot(cfg);

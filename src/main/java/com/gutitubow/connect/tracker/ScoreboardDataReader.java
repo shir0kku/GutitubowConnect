@@ -47,11 +47,11 @@ public class ScoreboardDataReader {
         return new Snapshot(hits, kills, ranks);
     }
 
-    private Map<String, Integer> readObjectiveScores(Scoreboard board, String objectiveName) {
-        if (objectiveName == null || objectiveName.isBlank()) {
+    private Map<String, Integer> readObjectiveScores(Scoreboard board, String objectiveNamesCsv) {
+        if (objectiveNamesCsv == null || objectiveNamesCsv.isBlank()) {
             return Collections.emptyMap();
         }
-        Objective obj = board.getObjective(objectiveName);
+        Objective obj = findObjectiveCaseInsensitive(board, objectiveNamesCsv);
         if (obj == null) {
             return Collections.emptyMap();
         }
@@ -63,6 +63,26 @@ public class ScoreboardDataReader {
             }
         }
         return scores;
+    }
+
+    private Objective findObjectiveCaseInsensitive(Scoreboard board, String candidatesCsv) {
+        String[] candidates = candidatesCsv.split(",");
+        for (String raw : candidates) {
+            String candidate = raw.trim();
+            if (candidate.isEmpty()) {
+                continue;
+            }
+            Objective exact = board.getObjective(candidate);
+            if (exact != null) {
+                return exact;
+            }
+            for (Objective obj : board.getObjectives()) {
+                if (obj.getName().equalsIgnoreCase(candidate)) {
+                    return obj;
+                }
+            }
+        }
+        return null;
     }
 
     /**

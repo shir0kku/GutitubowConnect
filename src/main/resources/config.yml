@@ -28,24 +28,25 @@ reader:
   debug: false
   listen-console-log: true
   listen-player-chat: false
-  game-start-pattern: "(?i)(試合開始|ゲーム開始|Game Start|Gutitubow.*開始)"
-  game-end-pattern: "(?i)(試合終了|ゲーム終了|Game Over|Game End|優勝.*|結果発表終了)"
-  finalize-delay-ticks: 40
+  game-start-pattern: "(?i)(Game\\s*Start!?|試合開始|ゲーム開始|Gutitubow.*開始)"
+  game-end-pattern: "(?i)(Game\\s*Set!?|試合終了|ゲーム終了|Game\\s*Over!?|Game\\s*End!?)"
+  finalize-delay-ticks: 60
   result-line-patterns:
-    - "(?<rank>\\d+)位[:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:キル|Kills?)[:：\\s]*(?<kills>\\d+).*?(?:ヒット|Hits?)[:：\\s]*(?<hits>\\d+)"
-    - "(?<rank>\\d+)位[:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:ヒット|Hits?)[:：\\s]*(?<hits>\\d+).*?(?:キル|Kills?)[:：\\s]*(?<kills>\\d+)"
-    - "#(?<rank>\\d+)\\s+(?<player>[A-Za-z0-9_\\.]+)\\s*[-:|]\\s*(?:K|Kills?)[:：\\s]*(?<kills>\\d+)[,\\s]+(?:H|Hits?)[:：\\s]*(?<hits>\\d+)"
-    - "(?<rank>\\d+)位[:：\\s]+(?<player>[A-Za-z0-9_\\.]+)"
+    - "(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+)"
+    - "(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+)"
+    - "(?i)#(?<rank>\\d+)\\s+(?<player>[A-Za-z0-9_\\.]+)\\s*[-:|]\\s*(?:K|KILL|Kills?)[:：\\s]*(?<kills>\\d+)[,\\s]+(?:H|HIT|Hits?)[:：\\s]*(?<hits>\\d+)"
+    - "(?i)^\\s*(?:\\[[^\\]]+\\]\\s*)?(?:#)?(?<rank>\\d+)(?:位|st|nd|rd|th|\\.)[:：\\s]+(?<player>[A-Za-z0-9_\\.]+)"
   kill-line-patterns:
+    - "(?i)(?:\\[?KILL\\]?[:：\\s]+)?(?<killer>[A-Za-z0-9_\\.]+)\\s*(?:killed|shot|eliminated|KILL|->|→)\\s*(?<victim>[A-Za-z0-9_\\.]+)"
     - "(?<victim>[A-Za-z0-9_\\.]+)(?:は|が)(?<killer>[A-Za-z0-9_\\.]+)に(?:倒された|キルされた|射抜かれた)"
-    - "(?<killer>[A-Za-z0-9_\\.]+)\\s*(?:killed|shot|eliminated|->|→)\\s*(?<victim>[A-Za-z0-9_\\.]+)"
   hit-line-patterns:
+    - "(?i)(?:\\[?HIT\\]?[:：\\s]+)?(?<shooter>[A-Za-z0-9_\\.]+)\\s*(?:HIT|ヒット)"
     - "(?<shooter>[A-Za-z0-9_\\.]+)の矢が.*にヒット"
   scoreboard-source:
     enabled: true
-    hits-objective: "hits"
-    kills-objective: "kills"
-    rank-objective: "rank"
+    hits-objective: "HIT,hits,hit"
+    kills-objective: "KILL,kills,kill"
+    rank-objective: "RANK,rank,順位"
     prefer-chat-over-scoreboard: true
   combat-fallback:
     enabled: true

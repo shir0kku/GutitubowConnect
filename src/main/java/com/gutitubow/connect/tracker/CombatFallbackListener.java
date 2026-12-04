@@ -47,6 +47,15 @@ public class CombatFallbackListener implements Listener {
         this.tracker = tracker;
     }
 
+    /**
+     * ゲーム開始時に試合前の攻撃履歴・プロジェクタイル・死亡デバウンスを全クリアする
+     */
+    public void resetCombatState() {
+        countedProjectiles.clear();
+        lastAttackerByVictim.clear();
+        recentDeaths.clear();
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerChat(AsyncChatEvent event) {
         PluginConfig cfg = configSupplier.get();

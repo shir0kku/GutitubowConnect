@@ -61,6 +61,7 @@ public class MatchTracker {
     private final DiscordService discordService;
     private final DiscordScoreboardManager discordScoreboardManager;
     private final ScoreboardDataReader scoreboardReader;
+    private volatile Runnable combatResetCallback;
 
     private final AtomicBoolean matchInProgress = new AtomicBoolean(false);
     private final AtomicBoolean awaitingPostGameResults = new AtomicBoolean(false);
@@ -91,6 +92,10 @@ public class MatchTracker {
         this.discordService = discordService;
         this.discordScoreboardManager = discordScoreboardManager;
         this.scoreboardReader = scoreboardReader;
+    }
+
+    public void setCombatResetCallback(Runnable combatResetCallback) {
+        this.combatResetCallback = combatResetCallback;
     }
 
     public boolean isMatchInProgress() {
@@ -236,13 +241,24 @@ public class MatchTracker {
 
     private void onMatchStart() {
         resetMatchBuffer();
+        Runnable resetCb = this.combatResetCallback;
+        if (resetCb != null) {
+            resetCb.run();
+        }
         awaitingPostGameResults.set(false);
         matchInProgress.set(true);
-        plugin.getLogger().info("Gutitubowの試合開始を検知しました。結果の計測を開始します。");
+        plugin.getLogger().info("Gutitubowの試合開始を検知しました。全オンラインプレイヤーのキル・ヒットを 0-0 にリセットして計測を開始します。");
 
         Bukkit.getScheduler().runTask(plugin, () -> {
+            scoreboardReader.resetOnlinePlayerScores(configSupplier.get());
             for (Player p : Bukkit.getOnlinePlayers()) {
-                participants.add(p.getName());
+                String name = p.getName();
+                String key = name.toLowerCase(Locale.ROOT);
+                participants.add(name);
+                trackedHits.put(key, 0);
+                trackedKills.put(key, 0);
+                peakScoreboardHits.put(key, 0);
+                peakScoreboardKills.put(key, 0);
             }
         });
     }
@@ -455,6 +471,16 @@ public class MatchTracker {
         boolean rankModeEnabled = configSupplier.get().isRankEnabled();
         Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
             try {
+                if (!rankModeEnabled) {
+                    plugin.getLogger().info("ランク機能がOFFのためポイント加算をスキップし、試合結果のみDiscordへ送信します。");
+                    discordService.sendRawMatchResultsWithoutDb(results, "GutitubowConnect • ランク機能OFFのためポイント加算なし・試合結果のみ送信");
+                    if (feedbackCallback != null) {
+                        Bukkit.getScheduler().runTask(plugin, () ->
+                                feedbackCallback.accept("§eランク機能がOFFのためポイント加算をスキップし、試合結果のみDiscordへ送信しました。"));
+                    }
+                    return;
+                }
+
                 if (!rankService.isDatabaseConnected()) {
                     plugin.getLogger().info("DB未接続のため保存をスキップし、試合結果のみDiscordへ送信します。");
                     discordService.sendRawMatchResultsWithoutDb(results);

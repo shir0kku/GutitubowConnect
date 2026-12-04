@@ -59,7 +59,7 @@ public class GutitubowCommand implements BasicCommand {
                 String sbCh = (dsb.getChannelId() != null && !dsb.getChannelId().isBlank()) ? dsb.getChannelId() : "未設定";
 
                 sender.sendMessage("§6=== GutitubowConnect ステータス ===");
-                sender.sendMessage("§7ランク機能: " + (rankOn ? "§aON（ランク増減＋キル・ヒット加算）" : "§eOFF（キル・ヒット分のみ加算）"));
+                sender.sendMessage("§7ランク機能: " + (rankOn ? "§aON（DBへポイント加算）" : "§cOFF（ポイント加算なし・試合結果のみ送信）"));
                 sender.sendMessage("§7PostgreSQL DB: " + (dbOk ? "§a接続済み" : "§c未接続（試合結果はDiscordのみ送信）"));
                 sender.sendMessage("§7Discord Bot: " + (discordOk ? "§a接続済み" : "§c未接続"));
                 sender.sendMessage("§7Discordスコアボード: " + (dsb.isEnabled() ? "§aON" : "§cOFF") + " §7(CH: §f" + sbCh + "§7)");
@@ -124,21 +124,21 @@ public class GutitubowCommand implements BasicCommand {
             case "status" -> {
                 boolean on = plugin.getPluginConfig().isRankEnabled();
                 sender.sendMessage("§6[GutitubowConnect] ランク機能: "
-                        + (on ? "§aON §7(ランク増減ボーナス/ペナルティ＋キル・ヒット加算)" : "§eOFF §7(キル・ヒット分のみポイント加算)"));
+                        + (on ? "§aON §7(DBへポイント加算します)" : "§cOFF §7(ポイント加算せず試合結果のみDiscordへ送信します)"));
             }
             case "on" -> {
                 plugin.setRankEnabled(true);
-                sender.sendMessage("§a[GutitubowConnect] ランク機能を §lON §aにしました（ランク増減＋キル・ヒットを加算します）。");
+                sender.sendMessage("§a[GutitubowConnect] ランク機能を §lON §aにしました（DBへポイント加算します）。");
             }
             case "off" -> {
                 plugin.setRankEnabled(false);
-                sender.sendMessage("§e[GutitubowConnect] ランク機能を §c§lOFF §eにしました（キル・ヒット分のみポイント加算します）。");
+                sender.sendMessage("§7[GutitubowConnect] ランク機能を §c§lOFF §7にしました（ポイント加算せず試合結果のみDiscordへ送信します）。");
             }
             case "toggle" -> {
                 boolean next = plugin.toggleRankEnabled();
                 sender.sendMessage(next
-                        ? "§a[GutitubowConnect] ランク機能を §lON §aにしました（ランク増減＋キル・ヒットを加算します）。"
-                        : "§e[GutitubowConnect] ランク機能を §c§lOFF §eにしました（キル・ヒット分のみポイント加算します）。");
+                        ? "§a[GutitubowConnect] ランク機能を §lON §aにしました（DBへポイント加算します）。"
+                        : "§7[GutitubowConnect] ランク機能を §c§lOFF §7にしました（ポイント加算せず試合結果のみDiscordへ送信します）。");
             }
             default -> sender.sendMessage("§e使い方: /" + label + " rank <on|off|toggle|status>");
         }

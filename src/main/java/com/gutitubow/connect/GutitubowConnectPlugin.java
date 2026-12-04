@@ -80,7 +80,9 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         );
 
         // イベントリスナー登録
-        getServer().getPluginManager().registerEvents(new CombatFallbackListener(this::getPluginConfig, matchTracker), this);
+        CombatFallbackListener combatListener = new CombatFallbackListener(this::getPluginConfig, matchTracker);
+        this.matchTracker.setCombatResetCallback(combatListener::resetCombatState);
+        getServer().getPluginManager().registerEvents(combatListener, this);
         getServer().getPluginManager().registerEvents(new Listener() {
             @EventHandler
             public void onJoin(PlayerJoinEvent event) {

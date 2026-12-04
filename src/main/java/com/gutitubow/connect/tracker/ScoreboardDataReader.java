@@ -81,6 +81,43 @@ public class ScoreboardDataReader {
         return new Snapshot(hits, kills, ranks);
     }
 
+    /**
+     * ゲーム開始時に全オンラインプレイヤーの HIT / KILL スコアボード値を 0 にリセットする（メインスレッド呼び出し）
+     */
+    public void resetOnlinePlayerScores(PluginConfig config) {
+        if (!config.isScoreboardSourceEnabled()) {
+            return;
+        }
+        ScoreboardManager manager = Bukkit.getScoreboardManager();
+        if (manager == null) {
+            return;
+        }
+
+        Set<Scoreboard> boards = new LinkedHashSet<>();
+        boards.add(manager.getMainScoreboard());
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            boards.add(p.getScoreboard());
+        }
+
+        for (Scoreboard board : boards) {
+            resetObjectiveForOnlinePlayers(board, config.getHitsObjective());
+            resetObjectiveForOnlinePlayers(board, config.getKillsObjective());
+        }
+    }
+
+    private void resetObjectiveForOnlinePlayers(Scoreboard board, String objectiveNamesCsv) {
+        if (objectiveNamesCsv == null || objectiveNamesCsv.isBlank()) {
+            return;
+        }
+        Objective obj = findObjectiveCaseInsensitive(board, objectiveNamesCsv);
+        if (obj == null) {
+            return;
+        }
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            obj.getScore(p.getName()).setScore(0);
+        }
+    }
+
     private void mergeObjectiveScores(Scoreboard board, String objectiveNamesCsv, Map<String, Integer> target) {
         if (objectiveNamesCsv == null || objectiveNamesCsv.isBlank()) {
             return;

@@ -255,6 +255,16 @@ public class MatchTracker {
         participants.add(shooterMcid);
     }
 
+    /**
+     * キルを取った最後の一撃をヒット数に含めないため、直前のヒット加算を1取り消す
+     */
+    public void decrementFallbackHit(String shooterMcid) {
+        if (shooterMcid == null || shooterMcid.isBlank()) {
+            return;
+        }
+        trackedHits.computeIfPresent(shooterMcid.toLowerCase(Locale.ROOT), (k, v) -> Math.max(0, v - 1));
+    }
+
     public void recordFallbackDeath(String victimMcid, String killerMcid) {
         if (victimMcid != null && !victimMcid.isBlank()) {
             participants.add(victimMcid);

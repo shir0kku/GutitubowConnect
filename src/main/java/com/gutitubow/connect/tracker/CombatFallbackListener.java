@@ -23,11 +23,11 @@ import java.util.function.Supplier;
 
 /**
  * チャット監視（任意）および弓ヒット・キル・脱落順の補助計測リスナー
- * ※ Gutitubow がバニラダメージをキャンセルして独自HP/スペクテイター移行を行う場合にも対応
+ * ※ キルとヒットは完全に別カウントとし、キルを取った最後の一撃はヒットに加算しない
  */
 public class CombatFallbackListener implements Listener {
 
-    private record LastHit(String attackerMcid, long timestampMs) {}
+    private record LastHit(String attackerMcid, long timestampMs, boolean countedAsArrowHit) {}
 
     private static final long KILL_CREDIT_WINDOW_MS = 15_000L;
     private static final long DEATH_DEDUP_WINDOW_MS = 3_000L;
@@ -37,7 +37,7 @@ public class CombatFallbackListener implements Listener {
 
     // 重複カウント防止
     private final Map<UUID, Long> countedProjectiles = new ConcurrentHashMap<>();
-    // 最後に攻撃したプレイヤー（カスタム死亡・スペクテイター移行時のキル判定用）
+    // 最後に攻撃したプレイヤー（キル判定＋キル時ヒット取り消し用）
     private final Map<UUID, LastHit> lastAttackerByVictim = new ConcurrentHashMap<>();
     // 同一プレイヤーの死亡／脱落を複数イベントで二重計測しないためのデバウンス
     private final Map<UUID, Long> recentDeaths = new ConcurrentHashMap<>();
@@ -75,10 +75,10 @@ public class CombatFallbackListener implements Listener {
         if (shooter.getUniqueId().equals(victim.getUniqueId())) {
             return;
         }
-        // 攻撃者を常に記録（矢以外の能力プロジェクタイルでのキルにも対応）
-        lastAttackerByVictim.put(victim.getUniqueId(), new LastHit(shooter.getName(), System.currentTimeMillis()));
         if (proj instanceof AbstractArrow arrow) {
             recordArrowHitOnce(arrow.getUniqueId(), shooter, victim);
+        } else {
+            lastAttackerByVictim.put(victim.getUniqueId(), new LastHit(shooter.getName(), System.currentTimeMillis(), false));
         }
     }
 
@@ -93,9 +93,11 @@ public class CombatFallbackListener implements Listener {
         }
         Entity damager = event.getDamager();
         Player attacker = null;
+        boolean isArrow = false;
 
         if (damager instanceof AbstractArrow arrow && arrow.getShooter() instanceof Player shooter) {
             attacker = shooter;
+            isArrow = true;
             if (cfg.isTrackArrowHits() && !shooter.getUniqueId().equals(victim.getUniqueId())) {
                 recordArrowHitOnce(arrow.getUniqueId(), shooter, victim);
             }
@@ -106,7 +108,9 @@ public class CombatFallbackListener implements Listener {
         }
 
         if (attacker != null && !attacker.getUniqueId().equals(victim.getUniqueId())) {
-            lastAttackerByVictim.put(victim.getUniqueId(), new LastHit(attacker.getName(), System.currentTimeMillis()));
+            if (!isArrow) {
+                lastAttackerByVictim.put(victim.getUniqueId(), new LastHit(attacker.getName(), System.currentTimeMillis(), false));
+            }
 
             // Gutitubowが致死ダメージをキャンセルして独自リスポーン／観戦処理を行う場合のキル検知
             if (cfg.isTrackKillsAndDeaths()
@@ -127,7 +131,7 @@ public class CombatFallbackListener implements Listener {
         if (countedProjectiles.size() > 500) {
             countedProjectiles.entrySet().removeIf(e -> now - e.getValue() > 30_000L);
         }
-        lastAttackerByVictim.put(victim.getUniqueId(), new LastHit(shooter.getName(), now));
+        lastAttackerByVictim.put(victim.getUniqueId(), new LastHit(shooter.getName(), now, true));
         tracker.recordFallbackHit(shooter.getName());
     }
 
@@ -139,7 +143,7 @@ public class CombatFallbackListener implements Listener {
         }
         Player victim = event.getEntity();
         Player killer = victim.getKiller();
-        String killerName = killer != null ? killer.getName() : consumeRecentAttacker(victim.getUniqueId());
+        String killerName = killer != null ? killer.getName() : null;
         recordDeathOnce(victim, killerName);
     }
 
@@ -155,32 +159,36 @@ public class CombatFallbackListener implements Listener {
         Player victim = event.getPlayer();
         GameMode oldMode = victim.getGameMode();
         if (oldMode == GameMode.SURVIVAL || oldMode == GameMode.ADVENTURE) {
-            String killerName = consumeRecentAttacker(victim.getUniqueId());
-            if (killerName != null || tracker.isMatchInProgress()) {
-                recordDeathOnce(victim, killerName);
+            LastHit peek = lastAttackerByVictim.get(victim.getUniqueId());
+            if ((peek != null && System.currentTimeMillis() - peek.timestampMs() <= KILL_CREDIT_WINDOW_MS)
+                    || tracker.isMatchInProgress()) {
+                recordDeathOnce(victim, null);
             }
         }
     }
 
-    private void recordDeathOnce(Player victim, String killerName) {
+    private void recordDeathOnce(Player victim, String explicitKillerName) {
         long now = System.currentTimeMillis();
         Long lastDeath = recentDeaths.get(victim.getUniqueId());
         if (lastDeath != null && (now - lastDeath) < DEATH_DEDUP_WINDOW_MS) {
             return;
         }
         recentDeaths.put(victim.getUniqueId(), now);
-        lastAttackerByVictim.remove(victim.getUniqueId());
-        tracker.recordFallbackDeath(victim.getName(), killerName);
-    }
 
-    private String consumeRecentAttacker(UUID victimId) {
-        LastHit last = lastAttackerByVictim.remove(victimId);
-        if (last == null) {
-            return null;
+        LastHit lastHit = lastAttackerByVictim.remove(victim.getUniqueId());
+        boolean recentValid = lastHit != null && (now - lastHit.timestampMs()) <= KILL_CREDIT_WINDOW_MS;
+
+        String killerName = explicitKillerName;
+        if (killerName == null && recentValid) {
+            killerName = lastHit.attackerMcid();
         }
-        if (System.currentTimeMillis() - last.timestampMs() <= KILL_CREDIT_WINDOW_MS) {
-            return last.attackerMcid();
+
+        // キルを取った最後の一撃が直前に矢ヒットとしてカウントされていた場合、ヒット側を1戻してキルと分離する
+        if (killerName != null && recentValid && lastHit.countedAsArrowHit()
+                && killerName.equalsIgnoreCase(lastHit.attackerMcid())) {
+            tracker.decrementFallbackHit(killerName);
         }
-        return null;
+
+        tracker.recordFallbackDeath(victim.getName(), killerName);
     }
 }

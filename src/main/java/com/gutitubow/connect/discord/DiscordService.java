@@ -272,7 +272,8 @@ public class DiscordService {
         if (actualDiff == 0 && u.calculatedDelta() == 0) {
             sign.append("± 0");
         } else {
-            int baseHitsKills = mr.kills() * 5 + mr.hits();
+            int killPoints = mr.kills() * 5;
+            int hitPoints = mr.hits();
             if (rankModeEnabled) {
                 if (mr.killedFirst()) {
                     sign.append("+ 15 (KILLED TOP PLAYER IN LEADERBOARD)\n");
@@ -287,7 +288,8 @@ public class DiscordService {
                     sign.append("- 3 (RANKING LOSS PENALTY)\n");
                 }
             }
-            sign.append("+ HITS, KILLS: ").append(baseHitsKills);
+            sign.append("+ KILLS (").append(mr.kills()).append("): ").append(killPoints).append("\n");
+            sign.append("+ HITS (").append(mr.hits()).append("): ").append(hitPoints);
         }
 
         return String.format("```diff\n%d -> %d\n%s\n```", oldPoints, newPoints, sign);

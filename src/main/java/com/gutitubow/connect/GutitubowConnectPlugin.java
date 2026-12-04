@@ -1,5 +1,6 @@
 package com.gutitubow.connect;
 
+import com.gutitubow.connect.command.ClearAllCommand;
 import com.gutitubow.connect.command.GutitubowCommand;
 import com.gutitubow.connect.config.PluginConfig;
 import com.gutitubow.connect.db.DatabaseManager;
@@ -106,9 +107,11 @@ public class GutitubowConnectPlugin extends JavaPlugin {
 
         // Paper Lifecycle API でコマンド登録
         GutitubowCommand gbcCmd = new GutitubowCommand(this, scoreboardDataReader);
-        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
-                event.registrar().register("gbconnect", "GutitubowConnectの管理コマンド", List.of("gbc"), gbcCmd)
-        );
+        ClearAllCommand clearAllCmd = new ClearAllCommand();
+        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
+            event.registrar().register("gbconnect", "GutitubowConnectの管理コマンド", List.of("gbc"), gbcCmd);
+            event.registrar().register("c", "全プレイヤーの持ち物をクリアします", clearAllCmd);
+        });
 
         // DB・Discord接続はメインスレッドを止めないよう非同期で初期化
         connectServicesAsync(null);

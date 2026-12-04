@@ -396,4 +396,10 @@ public class GutitubowConnectPlugin extends JavaPlugin {
     public boolean isNativeGutitubowBridged() {
         return nativeBridge != null && nativeBridge.isActive();
     }
+
+    public void fixAllPlayersVisibility(boolean fullRespawnPacket) {
+        if (nativeBridge != null) {
+            nativeBridge.fixAllPlayersVisibility(fullRespawnPacket);
+        }
+    }
 }

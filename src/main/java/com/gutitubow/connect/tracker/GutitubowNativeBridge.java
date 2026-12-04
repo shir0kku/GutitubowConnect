@@ -4,14 +4,17 @@ import com.gutitubow.connect.model.MatchPlayerResult;
 import com.gutitubow.connect.rank.RankService;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -40,7 +43,13 @@ public class GutitubowNativeBridge implements Listener {
     private final Logger logger;
 
     private boolean active = false;
+    private Plugin gutitubowPlugin;
     private Object gameInstance;
+    private Object entityFlagManager;
+    private Method mFlagRemoveViewer;
+    private Method mFlagRemoveEntity;
+    private Method mFlagResendFlag;
+    private Field fClientSideFlags;
     private BukkitTask pollTask;
     private BukkitTask pendingWinFinalizeTask;
 
@@ -86,6 +95,7 @@ public class GutitubowNativeBridge implements Listener {
             logger.info("Gutitubow プラグインが見つからないため、ログ／汎用イベント読取モードで動作します。");
             return false;
         }
+        this.gutitubowPlugin = gutitubowPlugin;
 
         try {
             ClassLoader cl = gutitubowPlugin.getClass().getClassLoader();
@@ -94,6 +104,24 @@ public class GutitubowNativeBridge implements Listener {
             if (this.gameInstance == null) {
                 logger.warning("Gutitubow.getGame() が null を返したため直接連携をスキップします。");
                 return false;
+            }
+
+            // 2試合目以降の透明化バグ修正用: Gutitubow.flagManager (EntityFlagManager) への参照を取得
+            try {
+                Field fFlagMgr = gutitubowPlugin.getClass().getDeclaredField("flagManager");
+                fFlagMgr.setAccessible(true);
+                this.entityFlagManager = fFlagMgr.get(gutitubowPlugin);
+                if (this.entityFlagManager != null) {
+                    Class<?> fmClass = this.entityFlagManager.getClass();
+                    this.mFlagRemoveViewer = fmClass.getMethod("removeViewer", Player.class);
+                    this.mFlagRemoveEntity = fmClass.getMethod("removeEntity", Entity.class);
+                    this.mFlagResendFlag = fmClass.getMethod("resendFlag", Player.class, Entity.class);
+                    this.fClientSideFlags = fmClass.getDeclaredField("clientSideFlags");
+                    this.fClientSideFlags.setAccessible(true);
+                    logger.info("EntityFlagManager へのフックに成功しました（2試合目以降の透明化バグ自動修正が有効）。");
+                }
+            } catch (Throwable t) {
+                logger.warning("EntityFlagManager の参照取得に失敗（通常リフレッシュのみ実行します）: " + t.getMessage());
             }
 
             Class<?> gameClass = Class.forName("com.azerl0.gutitubow.api.game.Game", true, cl);
@@ -173,8 +201,9 @@ public class GutitubowNativeBridge implements Listener {
         try {
             boolean started = (Boolean) mGameIsStarted.invoke(gameInstance);
             if (started && !lastGameStarted) {
-                // 新規試合開始を検知 → 全員 0-0 リセット
+                // 新規試合開始を検知 → 全員 0-0 リセット＆残留透明化フラグをクリア
                 resetLiveState();
+                fixAllPlayersVisibility(false);
                 syncFromGameObject();
                 logger.info("Gutitubow 本体の試合開始を検知しました（参加者 " + participantsByUuid.size() + " 名・0-0リセット）。");
             } else if (started) {
@@ -310,6 +339,9 @@ public class GutitubowNativeBridge implements Listener {
         List<MatchPlayerResult> results = buildExactRankingResults();
         resetLiveState();
 
+        // 2試合目以降の透明化バグ防止: 試合終了直後に EntityFlagManager の残留透明フラグを消去し全員のスキン表示を再同期
+        Bukkit.getScheduler().runTaskLater(plugin, () -> fixAllPlayersVisibility(true), 5L);
+
         if (results.isEmpty()) {
             logger.info("Gutitubow の試合終了を検知しましたが、集計対象のプレイヤーが見つかりませんでした。");
             return;
@@ -370,6 +402,82 @@ public class GutitubowNativeBridge implements Listener {
             results.add(new MatchPlayerResult(item.mcid(), item.placement(), hits, kills, killedFirst, isLast));
         }
         return results;
+    }
+
+    /**
+     * AZerl0/Gutitubow の EntityFlagManager に残留した透明化ビット(0x20)および
+     * INVISIBILITY ポーション・非表示状態を全オンラインプレイヤー分クリアしてスキン表示を修復する。
+     *
+     * @param fullRespawnPacket true の場合、hidePlayer -> 2tick後 showPlayer でクライアント側のエンティティ/スキンを完全再描画する
+     */
+    public void fixAllPlayersVisibility(boolean fullRespawnPacket) {
+        // 1. EntityFlagManager.clientSideFlags に残留した 0x20 (INVISIBLE) を一括クリア
+        if (entityFlagManager != null) {
+            try {
+                if (fClientSideFlags != null) {
+                    Object mapObj = fClientSideFlags.get(entityFlagManager);
+                    if (mapObj instanceof Map<?, ?> map) {
+                        map.clear();
+                    }
+                }
+                for (Player p : Bukkit.getOnlinePlayers()) {
+                    if (mFlagRemoveViewer != null) mFlagRemoveViewer.invoke(entityFlagManager, p);
+                    if (mFlagRemoveEntity != null) mFlagRemoveEntity.invoke(entityFlagManager, p);
+                }
+            } catch (Throwable t) {
+                logger.warning("EntityFlagManager のフラグクリア中にエラー: " + t.getMessage());
+            }
+        }
+
+        // 2. サーバー側の透明化状態・ポーション効果を解除し、クリーンなメタデータ(0x00)を再送
+        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
+        for (Player target : online) {
+            target.removePotionEffect(PotionEffectType.INVISIBILITY);
+            target.setInvisible(false);
+        }
+
+        for (Player viewer : online) {
+            for (Player target : online) {
+                if (viewer.getUniqueId().equals(target.getUniqueId())) continue;
+                if (gutitubowPlugin != null) {
+                    viewer.showPlayer(gutitubowPlugin, target);
+                }
+                viewer.showPlayer(plugin, target);
+                if (entityFlagManager != null && mFlagResendFlag != null) {
+                    try {
+                        mFlagResendFlag.invoke(entityFlagManager, viewer, target);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+
+        // 3. クライアント側でエンティティ描画が壊れている場合に備え、hide -> show でスキン/モデルを完全再送
+        if (fullRespawnPacket && online.size() >= 2) {
+            for (Player viewer : online) {
+                for (Player target : online) {
+                    if (viewer.getUniqueId().equals(target.getUniqueId())) continue;
+                    viewer.hidePlayer(plugin, target);
+                }
+            }
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                for (Player viewer : Bukkit.getOnlinePlayers()) {
+                    for (Player target : Bukkit.getOnlinePlayers()) {
+                        if (viewer.getUniqueId().equals(target.getUniqueId())) continue;
+                        viewer.showPlayer(plugin, target);
+                        if (gutitubowPlugin != null) {
+                            viewer.showPlayer(gutitubowPlugin, target);
+                        }
+                        if (entityFlagManager != null && mFlagResendFlag != null) {
+                            try {
+                                mFlagResendFlag.invoke(entityFlagManager, viewer, target);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+            }, 2L);
+        }
     }
 
     private String resolvePlayerName(Object gp, UUID uuid) {

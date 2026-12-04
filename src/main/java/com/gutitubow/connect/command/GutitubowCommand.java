@@ -94,6 +94,10 @@ public class GutitubowCommand implements BasicCommand {
                 sender.sendMessage("§e[GutitubowConnect] 現在の試合結果を手動で確定・送信します...");
                 plugin.getMatchTracker().finalizeMatchOnMainThread();
             }
+            case "fixskin" -> {
+                plugin.fixAllPlayersVisibility(true);
+                sender.sendMessage("§a[GutitubowConnect] 全プレイヤーの透明化フラグをリセットし、スキン表示を再同期しました。");
+            }
             case "check" -> handleCheckRegistration(sender, args);
             case "record" -> {
                 if (args.length < 5) {
@@ -246,6 +250,7 @@ public class GutitubowCommand implements BasicCommand {
         sender.sendMessage("§e/" + label + " reload §7- config.ymlを再読み込み");
         sender.sendMessage("§e/" + label + " debug [on|off] §7- Gutitubowログ読取のデバッグ出力切替");
         sender.sendMessage("§e/" + label + " dump-sb §7- メインスコアボードObjective一覧を表示");
+        sender.sendMessage("§e/" + label + " fixskin §7- 全員の透明化バグ（スキン非表示）を即時修復");
         sender.sendMessage("§e/" + label + " check [mcid] §7- DB登録状態・残高を即時確認＆保留ポイント反映");
         sender.sendMessage("§e/" + label + " record <mcid> <順位> <ヒット> <キル> [killedFirst] [isLast] §7- 手動結果登録");
         sender.sendMessage("§e/" + label + " finish §7- 現在の計測結果を手動確定・送信");
@@ -257,11 +262,11 @@ public class GutitubowCommand implements BasicCommand {
             return List.of();
         }
         if (args.length == 0) {
-            return List.of("rank", "sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish");
+            return List.of("rank", "sb", "status", "reload", "debug", "dump-sb", "fixskin", "check", "record", "finish");
         }
         if (args.length == 1) {
             String prefix = args[0].toLowerCase();
-            return List.of("rank", "sb", "status", "reload", "debug", "dump-sb", "check", "record", "finish").stream()
+            return List.of("rank", "sb", "status", "reload", "debug", "dump-sb", "fixskin", "check", "record", "finish").stream()
                     .filter(s -> s.startsWith(prefix))
                     .toList();
         }

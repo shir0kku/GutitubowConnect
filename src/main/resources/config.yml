@@ -36,6 +36,7 @@ reader:
   game-end-pattern: "(?i)(Game\\s*Set!?|試合終了|ゲーム終了|Game\\s*Over!?|Game\\s*End!?)"
   finalize-delay-ticks: 60
   result-line-patterns:
+    - "(?i)(?<rank>\\d+)(?:st|nd|rd|th|位)?\\.?\\s+(?<player>[A-Za-z0-9_\\.]+)(?:\\s*\\[[^\\]]+\\])?\\s*[-:：]?\\s*(?<kills>\\d+)\\s*Kills?\\s*,?\\s*(?<hits>\\d+)\\s*Hits?"
     - "(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+)"
     - "(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+)"
     - "(?i)#(?<rank>\\d+)\\s+(?<player>[A-Za-z0-9_\\.]+)\\s*[-:|]\\s*(?:K|KILL|Kills?)[:：\\s]*(?<kills>\\d+)[,\\s]+(?:H|HIT|Hits?)[:：\\s]*(?<hits>\\d+)"

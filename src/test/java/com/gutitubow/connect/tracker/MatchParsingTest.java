@@ -19,25 +19,40 @@ class MatchParsingTest {
     }
 
     @Test
-    void matchesPostGameRankingLines() {
-        Pattern withStats = Pattern.compile("(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+)");
-        Pattern rankOnly = Pattern.compile("(?i)^\\s*(?:\\[[^\\]]+\\]\\s*)?(?:#)?(?<rank>\\d+)(?:位|st|nd|rd|th|\\.)[:：\\s]+(?<player>[A-Za-z0-9_\\.]+)");
+    void matchesRealGutitubowResultLines() {
+        String raw = """
+                [System] [CHAT] 1st. wao0032 [風船] - 2Kill, 21Hit
+                2nd. kinako_yukii [登攀] - 2Kill, 10Hit
+                3rd. rai_teru_ [強靭] - 2Kill, 29Hit
+                4th. Hachi00008 [魔眼] - 1Kill, 17Hit
+                5th. BE_offsan1814 [抹消] - 0Kill, 3Hit
+                6th. pokkydaooo [転移] - 0Kill, 6Hit
+                7th. darumadamon [鉤縄] - 1Kill, 3Hit
+                8th. Rei3154 [狙撃] - 1Kill, 13Hit
+                9th. imomodazo [変化] - 0Kill, 1Hit
+                10th. BE_SubduedBoot17 [大盾] - 0Kill, 3Hit
+                11th. Shir0kku_ [探知] - 0Kill, 3Hit
+                12th. _7ntsk [分身] - 0Kill, 0Hit
+                """;
 
-        Matcher m1 = withStats.matcher("1st: Steve (KILL: 4, HIT: 12)");
-        assertTrue(m1.find());
-        assertEquals("1", m1.group("rank"));
-        assertEquals("Steve", m1.group("player"));
-        assertEquals("4", m1.group("kills"));
-        assertEquals("12", m1.group("hits"));
+        String[] lines = raw.trim().split("\\r?\\n");
+        assertEquals(12, lines.length);
 
-        Matcher m2 = rankOnly.matcher("2nd Alex");
-        assertTrue(m2.find());
-        assertEquals("2", m2.group("rank"));
-        assertEquals("Alex", m2.group("player"));
+        int[] expectedKills = {2, 2, 2, 1, 0, 0, 1, 1, 0, 0, 0, 0};
+        int[] expectedHits = {21, 10, 29, 17, 3, 6, 3, 13, 1, 3, 3, 0};
+        String[] expectedPlayers = {
+                "wao0032", "kinako_yukii", "rai_teru_", "Hachi00008",
+                "BE_offsan1814", "pokkydaooo", "darumadamon", "Rei3154",
+                "imomodazo", "BE_SubduedBoot17", "Shir0kku_", "_7ntsk"
+        };
 
-        Matcher m3 = rankOnly.matcher("1位: Player_01");
-        assertTrue(m3.find());
-        assertEquals("1", m3.group("rank"));
-        assertEquals("Player_01", m3.group("player"));
+        for (int i = 0; i < lines.length; i++) {
+            Matcher m = MatchTracker.BUILTIN_GUTITUBOW_RESULT_PATTERN.matcher(lines[i]);
+            assertTrue(m.find(), "Failed to match line: " + lines[i]);
+            assertEquals(String.valueOf(i + 1), m.group("rank"));
+            assertEquals(expectedPlayers[i], m.group("player"));
+            assertEquals(String.valueOf(expectedKills[i]), m.group("kills"));
+            assertEquals(String.valueOf(expectedHits[i]), m.group("hits"));
+        }
     }
 }

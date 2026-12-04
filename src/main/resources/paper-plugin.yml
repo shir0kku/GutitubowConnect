@@ -2,6 +2,12 @@ name: GutitubowConnect
 version: '1.0.0'
 main: com.gutitubow.connect.GutitubowConnectPlugin
 api-version: '26.3'
-description: Gutitubowの試合結果をranker DBに保存し、Discord送信・ロール付与・Discordスコアボード表示を行うPaperプラグイン
+description: Gutitubowの試合結果をranker DBに保存し、Discord送信・Discordスコアボード表示を行うPaperプラグイン
 authors:
   - GutitubowConnect
+dependencies:
+  server:
+    Gutitubow:
+      load: BEFORE
+      required: false
+      join-classpath: true

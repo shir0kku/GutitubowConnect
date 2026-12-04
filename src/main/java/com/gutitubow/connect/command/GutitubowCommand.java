@@ -59,6 +59,7 @@ public class GutitubowCommand implements BasicCommand {
                 String sbCh = (dsb.getChannelId() != null && !dsb.getChannelId().isBlank()) ? dsb.getChannelId() : "未設定";
 
                 sender.sendMessage("§6=== GutitubowConnect ステータス ===");
+                sender.sendMessage("§7Gutitubow本体連携: " + (plugin.isNativeGutitubowBridged() ? "§a有効（API/イベント直接取得）" : "§e汎用モード（ログ/スコアボード読取）"));
                 sender.sendMessage("§7ランク機能: " + (rankOn ? "§aON（DBへポイント加算）" : "§cOFF（ポイント加算なし・試合結果のみ送信）"));
                 sender.sendMessage("§7PostgreSQL DB: " + (dbOk ? "§a接続済み" : "§c未接続（試合結果はDiscordのみ送信）"));
                 sender.sendMessage("§7Discord Bot: " + (discordOk ? "§a接続済み" : "§c未接続"));

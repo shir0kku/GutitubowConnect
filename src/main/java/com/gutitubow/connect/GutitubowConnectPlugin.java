@@ -9,6 +9,7 @@ import com.gutitubow.connect.discord.DiscordService;
 import com.gutitubow.connect.discord.DiscordSlashCommandListener;
 import com.gutitubow.connect.rank.RankService;
 import com.gutitubow.connect.tracker.CombatFallbackListener;
+import com.gutitubow.connect.tracker.GutitubowNativeBridge;
 import com.gutitubow.connect.tracker.Log4jChatInterceptor;
 import com.gutitubow.connect.tracker.MatchTracker;
 import com.gutitubow.connect.tracker.ScoreboardDataReader;
@@ -41,6 +42,7 @@ public class GutitubowConnectPlugin extends JavaPlugin {
     private DiscordSlashCommandListener slashCommandListener;
     private ScoreboardDataReader scoreboardDataReader;
     private MatchTracker matchTracker;
+    private GutitubowNativeBridge nativeBridge;
     private Log4jChatInterceptor logInterceptor;
     private BukkitTask refreshTask;
     private BukkitTask snapshotTask;
@@ -79,10 +81,16 @@ public class GutitubowConnectPlugin extends JavaPlugin {
                 scoreboardDataReader
         );
 
-        // イベントリスナー登録
-        CombatFallbackListener combatListener = new CombatFallbackListener(this::getPluginConfig, matchTracker);
-        this.matchTracker.setCombatResetCallback(combatListener::resetCombatState);
-        getServer().getPluginManager().registerEvents(combatListener, this);
+        // AZerl0/Gutitubow 本体との直接連携を試行（導入されていればAPI/イベントから直接取得）
+        this.nativeBridge = new GutitubowNativeBridge(this, rankService, matchTracker);
+        boolean bridged = this.nativeBridge.tryAttach();
+
+        // イベントリスナー登録（本体連携がない場合のみ汎用フォールバックを有効化）
+        if (!bridged) {
+            CombatFallbackListener combatListener = new CombatFallbackListener(this::getPluginConfig, matchTracker);
+            this.matchTracker.setCombatResetCallback(combatListener::resetCombatState);
+            getServer().getPluginManager().registerEvents(combatListener, this);
+        }
         getServer().getPluginManager().registerEvents(new Listener() {
             @EventHandler
             public void onJoin(PlayerJoinEvent event) {
@@ -129,6 +137,9 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         if (registrationWatchTask != null) {
             registrationWatchTask.cancel();
             registrationWatchTask = null;
+        }
+        if (nativeBridge != null) {
+            nativeBridge.shutdown();
         }
         if (snapshotTask != null) {
             snapshotTask.cancel();
@@ -380,5 +391,9 @@ public class GutitubowConnectPlugin extends JavaPlugin {
 
     public MatchTracker getMatchTracker() {
         return matchTracker;
+    }
+
+    public boolean isNativeGutitubowBridged() {
+        return nativeBridge != null && nativeBridge.isActive();
     }
 }

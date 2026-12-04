@@ -33,12 +33,18 @@ import java.util.regex.Pattern;
  */
 public class MatchTracker {
 
+    // Gutitubow 実際の出力形式 (例: "1st. wao0032 [風船] - 2Kill, 21Hit") を最優先で完全一致パース
+    public static final Pattern BUILTIN_GUTITUBOW_RESULT_PATTERN = Pattern.compile(
+            "(?i)(?<rank>\\d+)(?:st|nd|rd|th|位)?\\.?\\s+(?<player>[A-Za-z0-9_\\.]+)(?:\\s*\\[[^\\]]+\\])?\\s*[-:：]?\\s*(?<kills>\\d+)\\s*Kills?\\s*,?\\s*(?<hits>\\d+)\\s*Hits?"
+    );
+
     // 古い config.yml をそのまま使っていても Game Set! と直後の順位行を確実に拾うための組み込みパターン
     private static final Pattern BUILTIN_GAME_SET_PATTERN = Pattern.compile("(?i)Game\\s*Set!?");
     private static final List<Pattern> BUILTIN_POST_GAME_RANK_PATTERNS = List.of(
+            BUILTIN_GUTITUBOW_RESULT_PATTERN,
             Pattern.compile("(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+)"),
             Pattern.compile("(?i)(?<rank>\\d+)(?:位|st|nd|rd|th)?[.:：\\s]+(?<player>[A-Za-z0-9_\\.]+).*?(?:HIT|ヒット|Hits?)[:：\\s]*(?<hits>\\d+).*?(?:KILL|キル|Kills?)[:：\\s]*(?<kills>\\d+)"),
-            Pattern.compile("(?i)^\\s*(?:\\[[^\\]]+\\]\\s*)?(?:#)?(?<rank>\\d+)(?:位|st|nd|rd|th|\\.)[:：\\s]+(?<player>[A-Za-z0-9_\\.]+)")
+            Pattern.compile("(?i)^\\s*(?:\\[[^\\]]+\\]\\s*)?(?:#)?(?<rank>\\d+)(?:位|st|nd|rd|th|\\.)\\.?[:：\\s]+(?<player>[A-Za-z0-9_\\.]+)")
     );
 
     private static final class ParsedChatResult {
@@ -65,6 +71,7 @@ public class MatchTracker {
 
     private final AtomicBoolean matchInProgress = new AtomicBoolean(false);
     private final AtomicBoolean awaitingPostGameResults = new AtomicBoolean(false);
+    private volatile boolean nativeBridgeActive = false;
     private volatile BukkitTask pendingFinalizeTask;
 
     // 試合中に収集するデータ
@@ -96,6 +103,24 @@ public class MatchTracker {
 
     public void setCombatResetCallback(Runnable combatResetCallback) {
         this.combatResetCallback = combatResetCallback;
+    }
+
+    public void setNativeBridgeActive(boolean nativeBridgeActive) {
+        this.nativeBridgeActive = nativeBridgeActive;
+    }
+
+    public boolean isNativeBridgeActive() {
+        return nativeBridgeActive;
+    }
+
+    /**
+     * AZerl0/Gutitubow 本体ブリッジから直接取得した確定結果を送信・保存する
+     */
+    public void submitDirectResults(List<MatchPlayerResult> results) {
+        if (results == null || results.isEmpty()) {
+            return;
+        }
+        submitResultsAsync(results, null);
     }
 
     public boolean isMatchInProgress() {
@@ -148,6 +173,10 @@ public class MatchTracker {
      * Log4jやチャットから受け取った1行を解析する（任意スレッドから呼ばれうる）
      */
     public void handleMessageLine(String line) {
+        // AZerl0/Gutitubow 直接連携が有効な場合はログ解析での二重送信を防ぐ
+        if (nativeBridgeActive) {
+            return;
+        }
         PluginConfig cfg = configSupplier.get();
         if (line == null || line.isBlank()) {
             return;
@@ -162,14 +191,21 @@ public class MatchTracker {
             onMatchStart();
         }
 
-        // 2. 試合結果行パース（Game Set! 後の順位行や結果行を計測）
-        boolean matchedResult = matchResultLine(line, cfg.getResultLinePatterns(), cfg.isReaderDebug());
+        // 2. 試合結果行パース（Gutitubow実形式 "1st. Player [能力] - XKill, YHit" を最優先で計測）
+        boolean matchedGutitubowResult = matchResultLine(line, List.of(BUILTIN_GUTITUBOW_RESULT_PATTERN), cfg.isReaderDebug());
+        boolean matchedResult = matchedGutitubowResult;
+        if (!matchedResult) {
+            matchedResult = matchResultLine(line, cfg.getResultLinePatterns(), cfg.isReaderDebug());
+        }
         if (!matchedResult && awaitingPostGameResults.get()) {
             matchedResult = matchResultLine(line, BUILTIN_POST_GAME_RANK_PATTERNS, cfg.isReaderDebug());
         }
 
-        // Game Set! 後に順位行が届いた場合、確定タイマーを少し延長して全行を取りこぼさないようにする
-        if (matchedResult && awaitingPostGameResults.get()) {
+        // Gutitubowの公式結果行を受信したら（Game Set! を見逃した場合でも）自動確定タイマーを起動・延長する
+        if (matchedGutitubowResult) {
+            awaitingPostGameResults.set(true);
+            scheduleFinalize(cfg.getFinalizeDelayTicks());
+        } else if (matchedResult && awaitingPostGameResults.get()) {
             scheduleFinalize(cfg.getFinalizeDelayTicks());
         }
 
@@ -341,21 +377,23 @@ public class MatchTracker {
     }
 
     private List<MatchPlayerResult> buildFinalResults(PluginConfig cfg, ScoreboardDataReader.Snapshot sb) {
-        // 対象プレイヤーのユニオン（元の大文字小文字を保持）
+        // Gutitubowの公式順位リスト（1st. ... - XKill, YHit）が取得できていればそれを正として採用する
         Map<String, String> canonicalNames = new LinkedHashMap<>();
-        for (ParsedChatResult cr : chatResults.values()) {
-            canonicalNames.putIfAbsent(cr.mcid.toLowerCase(Locale.ROOT), cr.mcid);
-        }
-        for (String name : sb.rankByPlayer().keySet()) {
-            canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
-        }
-        for (String name : sb.killsByPlayer().keySet()) {
-            canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
-        }
-        for (String name : sb.hitsByPlayer().keySet()) {
-            canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
-        }
-        if (canonicalNames.isEmpty()) {
+        boolean hasOfficialChatResults = !chatResults.isEmpty();
+        if (hasOfficialChatResults) {
+            for (ParsedChatResult cr : chatResults.values()) {
+                canonicalNames.putIfAbsent(cr.mcid.toLowerCase(Locale.ROOT), cr.mcid);
+            }
+        } else {
+            for (String name : sb.rankByPlayer().keySet()) {
+                canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+            }
+            for (String name : sb.killsByPlayer().keySet()) {
+                canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+            }
+            for (String name : sb.hitsByPlayer().keySet()) {
+                canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
+            }
             for (String name : participants) {
                 canonicalNames.putIfAbsent(name.toLowerCase(Locale.ROOT), name);
             }
@@ -445,17 +483,17 @@ public class MatchTracker {
     }
 
     private int resolveStat(Integer chatVal, Integer sbVal, Integer fallbackVal, boolean preferChat) {
+        // Gutitubow公式結果行（"0Kill, 0Hit" など）に明示的な数値がある場合は0も含めてそのまま採用
+        if (preferChat && chatVal != null) {
+            return Math.max(0, chatVal);
+        }
         int c = chatVal != null ? Math.max(0, chatVal) : -1;
         int s = sbVal != null ? Math.max(0, sbVal) : -1;
         int f = fallbackVal != null ? Math.max(0, fallbackVal) : 0;
 
-        if (preferChat && c > 0) {
-            return c;
-        }
         if (!preferChat && s > 0) {
             return s;
         }
-        // スコアボードが0リセットされている場合でも、イベント計測やチャット計測の正の値を取りこぼさない
         int best = Math.max(f, Math.max(c, s));
         return Math.max(0, best);
     }

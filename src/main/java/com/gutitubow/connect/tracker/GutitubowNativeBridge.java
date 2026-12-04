@@ -57,6 +57,7 @@ public class GutitubowNativeBridge implements Listener {
     private Method mGameIsStarted;
     private Method mGameGetPlayers;
     private Method mGameGetDeadPlayers;
+    private Method mGameGetGamePlayer;
     private Method mGpGetPlayerUUID;
     private Method mGpGetPlayer;
     private Method mGpGetTotalKill;
@@ -65,6 +66,7 @@ public class GutitubowNativeBridge implements Listener {
     private Method mDamageSourceGetDirectPlayer;
     private Method mKillEventGetPlayer;
     private Method mKillEventGetTarget;
+    private Method mKillEventGetGamePlayer;
     private Method mDeathEventGetGamePlayer;
     private Method mWinEventGetPlayer;
 
@@ -90,9 +92,12 @@ public class GutitubowNativeBridge implements Listener {
 
     @SuppressWarnings("unchecked")
     public boolean tryAttach() {
-        Plugin gutitubowPlugin = Bukkit.getPluginManager().getPlugin("Gutitubow");
+        Plugin gutitubowPlugin = Bukkit.getPluginManager().getPlugin("GutitubowFix");
         if (gutitubowPlugin == null) {
-            logger.info("Gutitubow プラグインが見つからないため、ログ／汎用イベント読取モードで動作します。");
+            gutitubowPlugin = Bukkit.getPluginManager().getPlugin("Gutitubow");
+        }
+        if (gutitubowPlugin == null) {
+            logger.info("Gutitubow / GutitubowFix プラグインが見つからないため、ログ／汎用イベント読取モードで動作します。");
             return false;
         }
         this.gutitubowPlugin = gutitubowPlugin;
@@ -140,6 +145,7 @@ public class GutitubowNativeBridge implements Listener {
             this.mGameIsStarted = gameClass.getMethod("isStarted");
             this.mGameGetPlayers = gameClass.getMethod("getPlayers");
             this.mGameGetDeadPlayers = gameClass.getMethod("getDeadPlayers");
+            this.mGameGetGamePlayer = gameClass.getMethod("getGamePlayer", Player.class);
             this.mGpGetPlayerUUID = gamePlayerClass.getMethod("getPlayerUUID");
             this.mGpGetPlayer = gamePlayerClass.getMethod("getPlayer");
             this.mGpGetTotalKill = gamePlayerClass.getMethod("getTotalKill");
@@ -149,6 +155,7 @@ public class GutitubowNativeBridge implements Listener {
             this.mDamageSourceGetDirectPlayer = damageSourceClass.getMethod("getDirectPlayer");
             this.mKillEventGetPlayer = killEventClass.getMethod("getPlayer");
             this.mKillEventGetTarget = killEventClass.getMethod("getTarget");
+            this.mKillEventGetGamePlayer = killEventClass.getMethod("getGamePlayer");
             this.mDeathEventGetGamePlayer = deathEventClass.getMethod("getGamePlayer");
             this.mWinEventGetPlayer = winEventClass.getMethod("getPlayer");
 
@@ -238,8 +245,8 @@ public class GutitubowNativeBridge implements Listener {
                         participantsByUuid.put(uuid, name);
                         int k = (Integer) mGpGetTotalKill.invoke(gp);
                         int h = (Integer) mGpGetTotalHit.invoke(gp);
-                        killsByUuid.merge(uuid, k, Math::max);
-                        hitsByUuid.merge(uuid, h, Math::max);
+                        killsByUuid.put(uuid, k);
+                        hitsByUuid.put(uuid, h);
                     }
                 }
             }
@@ -265,8 +272,14 @@ public class GutitubowNativeBridge implements Listener {
             if (attacker != null) {
                 UUID uuid = attacker.getUniqueId();
                 participantsByUuid.putIfAbsent(uuid, attacker.getName());
-                // GamePlayerDamageEvent は非キル時のヒットでのみ発火するため、キルと完全に分離される
-                hitsByUuid.merge(uuid, 1, Integer::sum);
+                // GamePlayer.onDealDamage() がこのイベント直後に totalHit + 1 するため、正確な値（現在値+1）を反映
+                Object attackerGp = mGameGetGamePlayer.invoke(gameInstance, attacker);
+                if (attackerGp != null) {
+                    int currentHit = (Integer) mGpGetTotalHit.invoke(attackerGp);
+                    hitsByUuid.put(uuid, currentHit + 1);
+                } else {
+                    hitsByUuid.merge(uuid, 1, Integer::sum);
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -279,7 +292,14 @@ public class GutitubowNativeBridge implements Listener {
             if (killer != null) {
                 UUID killerUuid = killer.getUniqueId();
                 participantsByUuid.putIfAbsent(killerUuid, killer.getName());
-                killsByUuid.merge(killerUuid, 1, Integer::sum);
+                // GamePlayer.onKill() がこのイベント直後に totalKill + 1 するため、正確な値（現在値+1）を反映
+                Object killerGp = mKillEventGetGamePlayer.invoke(event);
+                if (killerGp != null) {
+                    int currentKill = (Integer) mGpGetTotalKill.invoke(killerGp);
+                    killsByUuid.put(killerUuid, currentKill + 1);
+                } else {
+                    killsByUuid.merge(killerUuid, 1, Integer::sum);
+                }
 
                 if (victim != null) {
                     participantsByUuid.putIfAbsent(victim.getUniqueId(), victim.getName());

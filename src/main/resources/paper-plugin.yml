@@ -11,3 +11,7 @@ dependencies:
       load: BEFORE
       required: false
       join-classpath: true
+    GutitubowFix:
+      load: BEFORE
+      required: false
+      join-classpath: true

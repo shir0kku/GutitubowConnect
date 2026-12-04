@@ -51,15 +51,17 @@ public class DatabaseManager {
     public void connect(PluginConfig config) throws SQLException {
         close();
 
+        if (!config.isDatabaseEnabled()) {
+            logger.info("データベース連携は config.yml (database.enabled: false) で無効化されています。");
+            return;
+        }
+
         String rawUrl = config.getDatabaseUrl();
         boolean hasUrl = rawUrl != null && !rawUrl.isBlank();
-        boolean hasHost = config.getDbHost() != null && !config.getDbHost().isBlank()
-                && !config.getDbHost().equalsIgnoreCase("localhost")
-                || (config.getDbPassword() != null && !config.getDbPassword().isBlank());
+        boolean hasHost = (config.getDbHost() != null && !config.getDbHost().isBlank());
 
         if (!hasUrl && !hasHost) {
-            logger.info("DB接続情報が未設定のため、DB未接続モード（試合結果をDiscordのみ送信）で動作します。");
-            return;
+            throw new SQLException("database.enabled が true ですが接続情報（database.url または database.host）が未設定です。");
         }
 
         int poolSize = Math.min(MAX_ALLOWED_POOL_SIZE, Math.max(1, config.getDbPoolSize()));

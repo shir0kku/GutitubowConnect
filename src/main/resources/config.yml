@@ -2,6 +2,7 @@ rank:
   enabled: true
 
 database:
+  enabled: true
   url: ""
   host: ""
   port: 5432

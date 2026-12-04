@@ -172,18 +172,29 @@ public class GutitubowConnectPlugin extends JavaPlugin {
         PluginConfig cfg = this.pluginConfig;
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             StringBuilder status = new StringBuilder();
-            try {
-                databaseManager.connect(cfg);
-                if (databaseManager.isConnected()) {
+            if (!cfg.isDatabaseEnabled()) {
+                databaseManager.close();
+                getLogger().info("データベース連携は OFF のため、試合結果は Discord のみへ送信します。");
+                status.append("§eDB連携OFF（Discordのみ送信モード）");
+            } else {
+                try {
+                    databaseManager.connect(cfg);
+                    if (!databaseManager.isConnected()) {
+                        throw new IllegalStateException("データベース接続を確立できませんでした。");
+                    }
                     List<String> onlineNames = Bukkit.getOnlinePlayers().stream().map(Player::getName).toList();
                     rankService.refreshCache(onlineNames);
                     status.append("§aDB接続OK");
-                } else {
-                    status.append("§eDB未設定（Discordのみ送信モード）");
+                } catch (Exception e) {
+                    getLogger().severe("データベース連携がONですが接続に失敗したため、サーバーを停止します: " + e.getMessage());
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        if (feedback != null) {
+                            feedback.accept("§c[GutitubowConnect] DB接続に失敗したためサーバーを停止します: " + e.getMessage());
+                        }
+                        Bukkit.shutdown();
+                    });
+                    return;
                 }
-            } catch (Exception e) {
-                getLogger().severe("PostgreSQL 接続エラー: " + e.getMessage());
-                status.append("§cDB接続失敗(").append(e.getMessage()).append(")");
             }
 
             discordService.connect(cfg, slashCommandListener);

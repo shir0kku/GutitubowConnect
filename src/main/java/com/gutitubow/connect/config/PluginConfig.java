@@ -14,6 +14,7 @@ public class PluginConfig {
     private volatile boolean rankEnabled;
 
     // Database
+    private final boolean databaseEnabled;
     private final String databaseUrl;
     private final String dbHost;
     private final int dbPort;
@@ -65,6 +66,7 @@ public class PluginConfig {
     public PluginConfig(FileConfiguration cfg, Logger logger) {
         this.rankEnabled = cfg.getBoolean("rank.enabled", true);
 
+        this.databaseEnabled = cfg.getBoolean("database.enabled", true);
         this.databaseUrl = cfg.getString("database.url", "").trim();
         this.dbHost = cfg.getString("database.host", "localhost").trim();
         this.dbPort = cfg.getInt("database.port", 5432);
@@ -135,6 +137,7 @@ public class PluginConfig {
     public boolean isRankEnabled() { return rankEnabled; }
     public void setRankEnabled(boolean rankEnabled) { this.rankEnabled = rankEnabled; }
 
+    public boolean isDatabaseEnabled() { return databaseEnabled; }
     public String getDatabaseUrl() { return databaseUrl; }
     public String getDbHost() { return dbHost; }
     public int getDbPort() { return dbPort; }
